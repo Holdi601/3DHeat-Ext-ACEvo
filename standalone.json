@@ -1,6 +1,7 @@
 {
   "spec": "heat3d_ext_acevo.standalone_spec",
   "collect_submodules": ["numpy"],
+  "hidden_imports": ["PIL.DdsImagePlugin"],
   "platforms": {
     "windows-x64": {"build": true, "tested": false, "note": "tracks, cars and catalogue from an Assetto Corsa EVO install; CI builds and smoke-runs"},
     "linux-x64": {"build": true, "tested": false, "note": "Steam/Proton installs found; CI builds and smoke-runs"}

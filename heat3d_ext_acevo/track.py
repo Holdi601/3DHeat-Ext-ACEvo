@@ -26,10 +26,16 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, glb, mesh, scene
+from . import __version__, glb, materials, mesh, scene
 from .content import Game, Item, pick
 
 GAME = "assetto-corsa-evo"
+#: The parts that are scenery: what the triangle budget is spent on (the ground and barriers never are).
+SCENERY = ("structure:objects", "structure:trees")
+#: At most this many triangles of trees (instanced copies, thinned evenly beyond it).
+TREE_BUDGET = 1_000_000
+#: The course file's version: 2 draws each surface in its material's colour, scenery and trees included.
+FORMAT_VERSION = 2
 CATEGORY = [
     (re.compile(r"kerb|curb|rumble|sausage", re.I), "ground:kerbs"),
     (re.compile(r"wall|barrier|guard|fence|tyre|tire|armco|rail|catch|tecpro|concrete_block|jersey|wll", re.I), "structure:barriers"),
@@ -43,14 +49,16 @@ COLOUR = {
     "ground:terrain": (0.30, 0.45, 0.24, 1.0),
     "ground:sand": (0.76, 0.67, 0.47, 1.0),
     "structure:barriers": (0.72, 0.72, 0.70, 1.0),
-    "scenery:objects": (0.55, 0.55, 0.52, 1.0),
-    "scenery:trees": (0.22, 0.36, 0.20, 1.0),
+    "structure:objects": (0.55, 0.55, 0.52, 1.0),
+    "structure:trees": (0.22, 0.36, 0.20, 1.0),
     "line:racing": (0.95, 0.80, 0.20, 1.0),
     "line:pit": (0.30, 0.65, 0.95, 1.0),
     "marker:start-finish": (1.0, 1.0, 1.0, 1.0),
     "marker:sector": (0.95, 0.55, 0.15, 1.0),
 }
 SKIP = re.compile(r"collid|shadow|_phys|physics|occluder|_cam|camera|sky|cloud|horizon|crowd|people|spectator|_blur|decal", re.I)
+#: Materials the game does not draw: invisible collision walls, occluders.
+NOT_DRAWN = re.compile(r"^(physics|phys|collision|collider|invisible|occ|occluder)(_|$)", re.I)
 TREES = re.compile(r"tree|bush|foliage|plant|vegetation|forest|hedge|ivy", re.I)
 #: Container scenes with nothing for a course: cameras, sounds, people, the academy's cones.
 NOT_WALKED = re.compile(r"academy|camera|cam_seq|people|crowd|marshal|fmod|sound|vr_cam|tv\d?_cam", re.I)
@@ -416,9 +424,17 @@ def _spots(lay: Layout, word: re.Pattern, line: np.ndarray | None, gap: float = 
     return [_r(n.position) for n in sorted(_pick_scene(lay, starts, word, line, gap), key=index)]
 
 
-def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = False, budget: int = 4_000_000,
-          lod: int = 0, log=print) -> Course:
-    groups: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
+def build(game: Game, layout: Layout, *, scenery: bool = True, trees: bool = True, budget: int = 4_000_000,
+          lod: int = 0, colours: bool = True, log=print) -> Course:
+    """
+    A layout as a course. Each part (road, kerbs, grass, ...) is one primitive
+    per material, in the material's colour (`materials.py`: its base-colour
+    texture's average, else its `ksBaseColor`), as `baseColorFactor` and
+    `COLOR_0`. With `scenery` (the default) also everything else the track
+    places (buildings, stands, signs), with `trees` its trees.
+    """
+    groups: dict[tuple[str, str], list[tuple[np.ndarray, np.ndarray]]] = {}
+    library = materials.Library(game.read)
     skipped: list[str] = []
     cache: dict[str, mesh.Mesh | None] = {}
     triangles = 0
@@ -446,23 +462,28 @@ def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = Fa
             # rails) - the ground keeps its finest level, the laps lie on it.
             level = m.lods[level_index + 1]
             names = [r.material for r in level.ranges] or [""]
+        paths = [r.path for r in level.ranges] or [""]
         fmat = level.material_of_faces()
         for k in np.unique(fmat):
             name = names[k] if k >= 0 else names[0]
+            material = paths[k] if k >= 0 else paths[0]
+            if NOT_DRAWN.search(name):
+                continue
             part = forced or category(path, name)
             if part is None:
                 if not scenery:
                     continue
-                part = "scenery:objects"
+                part = "structure:objects"
             used, inv = np.unique(level.indices[fmat == k], return_inverse=True)
             local = level.positions[used].astype(np.float64)
             tri = inv.reshape(-1, 3)
             for w in worlds:
-                if part.startswith("scenery:") and triangles + len(tri) > budget:
+                if part in SCENERY and triangles + len(tri) > budget:
                     break
                 triangles += len(tri)
-                groups.setdefault(part, []).append((scene.apply(w, local), tri))
+                groups.setdefault((part, material), []).append((scene.apply(w, local), tri))
 
+    forest: list[tuple[str, mesh.Mesh, list]] = []
     if layout.scene:
         for n in layout.mesh_nodes():
             if n.type == "SMesh":
@@ -478,7 +499,15 @@ def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = Fa
                     continue
                 m = read(got[0])
                 if m is not None:
-                    add(got[0], m, got[1], len(m.lods) - 1, forced="scenery:trees")  # the coarsest level: many copies
+                    forest.append((got[0], m, got[1]))
+        # The trees, at their coarsest level, every k-th copy when there are more than TREE_BUDGET triangles of
+        # them: thinned evenly, so a wood stays a wood everywhere rather than ending where the budget ran out.
+        cost = sum(len(m.lods[-1].indices) * len(w) for _, m, w in forest)
+        step = max(1, -(-cost // TREE_BUDGET))
+        if step > 1:
+            log(f"  trees: every {step}th of {sum(len(w) for _, m, w in forest):,} drawn ({cost:,} triangles in all)")
+        for path, m, worlds in forest:
+            add(path, m, worlds[::step], len(m.lods) - 1, forced="structure:trees")
     else:
         for f in layout.models():
             stem = _stem(f)
@@ -489,18 +518,32 @@ def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = Fa
                 add(f, m, [np.eye(4)], lod)
 
     parts = []
-    for name, pieces in sorted(groups.items()):
+    coloured = 0
+    for (name, material), pieces in sorted(groups.items()):
         pos, tri, base = [], [], 0
         for p, t in pieces:
             pos.append(p)
             tri.append(t + base)
             base += len(p)
-        parts.append(glb.Part(name, np.concatenate(pos), np.concatenate(tri), COLOUR.get(name, (0.6, 0.6, 0.6, 1.0))))
+        colour = COLOUR.get(name, (0.6, 0.6, 0.6, 1.0))
+        found = library.material(material) if (colours and material) else None
+        if found is not None and found.colour is not None:
+            colour = found.colour
+            coloured += 1
+        # A see-through surface (a net, a fence of the `Fence` shader) whose holes cannot be drawn without
+        # its texture: half see-through, so it does not wall the track in.
+        alpha = "BLEND" if found is not None and found.see_through else "OPAQUE"
+        if alpha == "BLEND":
+            colour = (*colour[:3], 0.4)
+        label = material.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0] if material else ""
+        parts.append(glb.Part(name, np.concatenate(pos), np.concatenate(tri), colour, material=label, alpha=alpha))
+    if groups:
+        log(f"  {coloured} of {len(groups)} surfaces in their material's own colour")
 
     first = layout.scene.main if layout.scene else (layout.models() or layout.item.files)[0]
     info: dict = {
         "format": "heat3d-acevo-track",
-        "version": 1,
+        "version": FORMAT_VERSION,
         "game": GAME,
         "track": layout.track,
         "layout": layout.layout,
@@ -553,7 +596,9 @@ def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = Fa
             verts, tris = glb.ribbon(np.array([g["left"], g["right"]]), 1.0, lift=0.08)
             name = "marker:start-finish" if g["index"] == 0 else f"marker:sector {g['index']}"
             parts.append(glb.Part(name, verts, tris, COLOUR["marker:start-finish" if g["index"] == 0 else "marker:sector"]))
-    info["parts"] = {p.name: int(len(p.triangles)) for p in parts}
+    info["parts"] = {}
+    for p in parts:
+        info["parts"][p.name] = info["parts"].get(p.name, 0) + int(len(p.triangles))
     if layout.scene and layout.scene.missing:
         skipped += [f"{m}: not in the packages" for m in layout.scene.missing]
     if skipped:
@@ -561,16 +606,17 @@ def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = Fa
     return Course(parts, info, skipped)
 
 
-def write(game: Game, layout: Layout, out_dir: Path, *, scenery: bool = False, trees: bool = False,
-          budget: int = 4_000_000, log=print) -> list[Path]:
+def write(game: Game, layout: Layout, out_dir: Path, *, scenery: bool = True, trees: bool = True,
+          budget: int = 4_000_000, colours: bool = True, log=print) -> list[Path]:
     """The course of one layout: `<id>.glb` and `<id>.course.json`. Nothing is written without a surface."""
-    course = build(game, layout, scenery=scenery, trees=trees, budget=budget, log=log)
+    course = build(game, layout, scenery=scenery, trees=trees, budget=budget, colours=colours, log=log)
     if not any(p.name.startswith(("ground:", "structure:", "scenery:")) for p in course.parts):
         raise mesh.Unreadable("; ".join(course.skipped) or "no model with a road, kerb, grass, sand or barrier material")
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = layout.id.replace("@", "__")
     model = out_dir / f"{stem}.glb"
-    size = glb.write(model, course.parts, extras={"game": GAME, "track": layout.track, "layout": layout.layout, "name": layout.title})
+    size = glb.write(model, course.parts, extras={"game": GAME, "track": layout.track, "layout": layout.layout, "name": layout.title,
+                                                  "course_format": FORMAT_VERSION})
     info = out_dir / f"{stem}.course.json"
     info.write_text(json.dumps(course.info, separators=(",", ":")), encoding="utf-8")
     log(f"wrote {model.name} ({size} bytes) and {info.name}")

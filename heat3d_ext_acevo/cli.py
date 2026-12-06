@@ -119,7 +119,7 @@ def cmd_course(a) -> int:
     if out.suffix.lower() == ".glb":
         out = out.parent
     try:
-        write(g, lay, out, scenery=a.scenery, trees=a.trees, budget=a.detail_budget)
+        write(g, lay, out, scenery=not a.no_scenery, trees=not a.no_trees, budget=a.detail_budget, colours=not a.no_colours)
     except mesh.Unreadable as e:
         print(f"{lay.id}: {e}", file=sys.stderr)
         return 1
@@ -219,8 +219,11 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("target", help="a lap or session file (its track and layout), or a track id, with @layout for one layout")
     q.add_argument("-o", "--out", default=None, help=f"the folder to write into (default: $HEAT3D_LEVELS/{SUBDIR}/courses, else here)")
     common(q)
-    q.add_argument("--scenery", action="store_true", help="also the track's other models (buildings, stands)")
-    q.add_argument("--trees", action="store_true", help="also trees and bushes (with --scenery)")
+    q.add_argument("--no-scenery", action="store_true", help="only the road, kerbs, grass, sand and barriers, no buildings or stands")
+    q.add_argument("--no-trees", action="store_true", help="no trees and bushes")
+    q.add_argument("--no-colours", action="store_true", help="one plain colour per kind of surface, not each material's own")
+    q.add_argument("--scenery", action="store_true", help=argparse.SUPPRESS)  # the default since 0.2.0
+    q.add_argument("--trees", action="store_true", help=argparse.SUPPRESS)  # the default since 0.2.0
     q.add_argument("--detail-budget", type=int, default=4_000_000, help="a ceiling on the scenery's triangles (default 4,000,000)")
     q.set_defaults(run=cmd_course)
 

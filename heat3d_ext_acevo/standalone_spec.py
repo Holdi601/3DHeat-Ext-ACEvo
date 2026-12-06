@@ -17,7 +17,7 @@ from .app.spec import Check, GameSpec, Input, MapSource, Spec, Task, game_folder
 TOOL = "heat3d-acevo-maps"
 SUBDIR = "assetto-corsa-evo"
 #: Outputs made by an older version than this are `outdated` (bump when the output changes).
-OUTPUT_VERSION = "0.1.0"
+OUTPUT_VERSION = "0.2.0"  # 0.2.0: each surface in its material's colour, scenery and trees
 CONTENT = {
     "catalog": ("Catalogue (cars and tracks)", "catalogue.json"),
     "cars": ("Cars (one file for the viewer)", f"{SUBDIR}.h3dcars"),

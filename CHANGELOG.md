@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+- Courses look more like the game (course format 2): each surface is drawn in its own material's colour - the
+  average of its base-colour texture (every block decoded, BC1 and BC7, in whatever order the GPU tiles lie),
+  else its `ksBaseColor` - one primitive per material, as `COLOR_0` with a white `baseColorFactor`.
+- Buildings, stands and trees are the default (`--no-scenery`, `--no-trees`, `--no-colours`); the trees at
+  their coarsest level, thinned evenly to at most a million triangles. Scenery parts are `structure:objects`
+  and `structure:trees` (were `scenery:objects`, `scenery:trees`). Nets are half see-through (BLEND).
+- Invisible walls (`physics` materials) and occluders are left out. The app treats courses made before 0.2.0
+  as outdated. Needs Pillow.
+
 ## 0.1.0
 
 - First version: Assetto Corsa EVO's content package (`content.kspkg`, both file-table sizes) and mod

@@ -10,7 +10,7 @@ gives the [3DHeat](https://github.com/Holdi601/3DHeat) viewer what it needs to
 show your driving on the real track:
 
 - every **track layout** as a 3D course: the road, kerbs, grass, sand and
-  barriers (buildings and stands with `--scenery`, trees with `--trees`), its
+  barriers, buildings, stands and trees, each surface in its material's colour, its
   ideal line, pit lane, track limits, grid, pit boxes and timing gates, the
   game's tracks and mod tracks alike;
 - a **car file** with every car in its own shape at its true size, the wheels
@@ -103,8 +103,9 @@ You need: Windows (or Linux with Steam), [Python](https://www.python.org/downloa
 | `convert <replay>` | replays: not readable yet; exits 2 and says so |
 
 `course` options: `-o FOLDER` (default `$HEAT3D_LEVELS/assetto-corsa-evo/courses`,
-else here), `--scenery` (also buildings and stands), `--trees` (with
-`--scenery`), `--detail-budget N` (a ceiling on the scenery's triangles).
+else here), `--no-scenery` (only road, kerbs, grass, sand and barriers),
+`--no-trees`, `--no-colours` (one colour per kind of surface), `--detail-budget N`
+(a ceiling on the scenery's triangles).
 Every command takes `--install FOLDER` and `--no-mods`.
 
 Exit status: 0 done; 1 reading or writing failed; 2 nothing found (no
@@ -116,11 +117,17 @@ install, no such track; the message says which).
 frame of the telemetry, so a lap lies on it without a transform): each model
 where the track's scenes place it, one part per kind of surface by the
 models' materials and names: `ground:road`, `ground:kerbs`, `ground:terrain`,
-`ground:sand`, `structure:barriers`, with `--scenery` also `scenery:objects`
-(and `scenery:trees` with `--trees`); the ideal line (`line:racing`), the pit
+`ground:sand`, `structure:barriers`, `structure:objects` (buildings, stands,
+signs) and `structure:trees` (the instanced trees at their coarsest level, every
+k-th copy beyond a million triangles); one primitive per material, drawn in the
+material's colour: the average of its base-colour texture (every compressed
+block decoded, BC1 and BC7), else its `ksBaseColor`, as `COLOR_0` with a white
+`baseColorFactor`. Nets and other `Fence` surfaces are half see-through
+(`BLEND`), as their holes need the texture itself; textures are not written
+(the game stores them in the GPU's tiled layout). The ideal line (`line:racing`), the pit
 lane (`line:pit`) and the timing gates (`marker:start-finish`,
-`marker:sector N`) drawn on the ground. Collision, shadow and camera models and
-other layouts' barriers are left out; barriers and buildings come from their
+`marker:sector N`) drawn on the ground. Collision, shadow and camera models, invisible
+walls (`physics` materials), occluders and other layouts' barriers are left out; barriers and buildings come from their
 next level of detail.
 
 **The course's card** (`.course.json`, `heat3d-acevo-track`): the track and

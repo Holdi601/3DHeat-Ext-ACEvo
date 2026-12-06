@@ -1,4 +1,4 @@
-"""A small glTF 2.0 binary writer: named parts, flat colours, metres, Y up."""
+"""A small glTF 2.0 binary writer: named parts, material colours and base-colour textures, metres, Y up."""
 
 from __future__ import annotations
 
@@ -12,10 +12,23 @@ import numpy as np
 
 @dataclass
 class Part:
+    """A run of triangles. Parts of the same name are one node, one primitive each."""
+
     name: str
     positions: np.ndarray  # (n, 3)
     triangles: np.ndarray  # (m, 3)
+    #: RGBA 0-1 as it is seen (sRGB-encoded, like the textures), alpha for BLEND.
     colour: tuple[float, float, float, float] = (0.6, 0.6, 0.6, 1.0)
+    #: (n, 2) texture coordinates, with `image` an index into the images given to `write`.
+    uvs: np.ndarray | None = None
+    image: int | None = None
+    #: glTF alphaMode: OPAQUE, MASK (cut out below `cutoff`) or BLEND.
+    alpha: str = "OPAQUE"
+    cutoff: float = 0.5
+    #: (n, 3) unit normals; computed from the faces when None.
+    normals: np.ndarray | None = None
+    #: The material's name, for a reader to see.
+    material: str = ""
 
 
 def normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
@@ -49,10 +62,21 @@ def ribbon(points: np.ndarray, width: float, lift: float = 0.05) -> tuple[np.nda
     return verts, tris
 
 
-def write(path: str | Path, parts: list[Part], *, extras: dict | None = None) -> int:
-    """Write the parts; returns the bytes written. Empty parts are left out."""
+def write(path: str | Path, parts: list[Part], *, extras: dict | None = None,
+          images: list[tuple[bytes, str]] | None = None) -> int:
+    """
+    Write the parts; returns the bytes written. Empty parts are left out.
+
+    A primitive without a texture carries its material's colour as COLOR_0
+    (as it is seen, like a texture's texels), with a white baseColorFactor so
+    the two do not multiply; a textured one has no COLOR_0.
+    `images` are (encoded bytes, mime type), embedded once each.
+    """
     blob = bytearray()
     views, accessors, meshes, nodes, materials = [], [], [], [], []
+    textures: list[dict] = []
+    material_of: dict[tuple, int] = {}
+    texture_of: dict[int, int] = {}
 
     def add(data: bytes, target: int | None) -> int:
         while len(blob) % 4:
@@ -64,22 +88,80 @@ def write(path: str | Path, parts: list[Part], *, extras: dict | None = None) ->
         views.append(view)
         return len(views) - 1
 
+    def material(part: Part) -> int:
+        key = (part.image, part.alpha, round(part.cutoff, 3), tuple(round(c, 4) for c in part.colour) if part.image is None else None,
+               part.material if part.image is not None else part.name)
+        if key in material_of:
+            return material_of[key]
+        pbr: dict = {"metallicFactor": 0.0, "roughnessFactor": 0.9}
+        if part.image is not None and images is not None:
+            if part.image not in texture_of:
+                textures.append({"source": part.image, "sampler": 0})
+                texture_of[part.image] = len(textures) - 1
+            pbr["baseColorTexture"] = {"index": texture_of[part.image]}
+            if part.alpha == "BLEND":
+                pbr["baseColorFactor"] = [1.0, 1.0, 1.0, float(part.colour[3])]
+        else:
+            # The colour is COLOR_0's; a white factor keeps factor x COLOR_0 that colour.
+            pbr["baseColorFactor"] = [1.0, 1.0, 1.0, float(part.colour[3])]
+        m: dict = {"name": part.material or part.name, "pbrMetallicRoughness": pbr, "doubleSided": True}
+        if part.alpha == "MASK":
+            m.update(alphaMode="MASK", alphaCutoff=float(part.cutoff))
+        elif part.alpha == "BLEND":
+            m["alphaMode"] = "BLEND"
+        materials.append(m)
+        material_of[key] = len(materials) - 1
+        return material_of[key]
+
+    by_name: dict[str, list[dict]] = {}
+    order: list[str] = []
     for part in parts:
         if len(part.positions) == 0 or len(part.triangles) == 0:
             continue
         pos = np.ascontiguousarray(part.positions, dtype=np.float32)
         tri = np.ascontiguousarray(part.triangles, dtype=np.uint32)
-        nor = normals(pos, tri)
+        nor = part.normals if part.normals is not None and len(part.normals) == len(pos) and np.isfinite(part.normals).all() \
+            else normals(pos, tri)
+        nor = np.ascontiguousarray(nor, dtype=np.float32)
         a_pos = len(accessors)
         accessors.append({"bufferView": add(pos.tobytes(), 34962), "componentType": 5126, "count": len(pos), "type": "VEC3",
                           "min": pos.min(axis=0).tolist(), "max": pos.max(axis=0).tolist()})
-        accessors.append({"bufferView": add(nor.tobytes(), 34962), "componentType": 5126, "count": len(nor), "type": "VEC3"})
+        # Normals as signed bytes, four to a vertex (KHR_mesh_quantization): a quarter of the floats' size.
+        packed = np.zeros((len(nor), 4), dtype=np.int8)
+        packed[:, :3] = np.clip(np.round(nor * 127.0), -127, 127)
+        accessors.append({"bufferView": add(packed.tobytes(), 34962), "byteOffset": 0, "componentType": 5120, "normalized": True,
+                          "count": len(nor), "type": "VEC3"})
+        views[-1]["byteStride"] = 4
         accessors.append({"bufferView": add(tri.tobytes(), 34963), "componentType": 5125, "count": tri.size, "type": "SCALAR"})
-        materials.append({"name": part.name, "pbrMetallicRoughness": {"baseColorFactor": list(part.colour), "metallicFactor": 0.0, "roughnessFactor": 0.9},
-                          "doubleSided": True})
-        meshes.append({"name": part.name, "primitives": [{"attributes": {"POSITION": a_pos, "NORMAL": a_pos + 1}, "indices": a_pos + 2,
-                                                          "material": len(materials) - 1}]})
-        nodes.append({"name": part.name, "mesh": len(meshes) - 1})
+        attributes = {"POSITION": a_pos, "NORMAL": a_pos + 1}
+        if part.image is not None and part.uvs is not None and images is not None:
+            uv = np.ascontiguousarray(part.uvs, dtype=np.float32)
+            accessors.append({"bufferView": add(uv.tobytes(), 34962), "componentType": 5126, "count": len(uv), "type": "VEC2"})
+            attributes["TEXCOORD_0"] = len(accessors) - 1
+        else:
+            # Untextured: the material's colour per vertex.
+            rgba = np.clip(np.round(np.asarray(part.colour, dtype=np.float64) * 255), 0, 255).astype(np.uint8)
+            colours = np.ascontiguousarray(np.tile(rgba, (len(pos), 1)))
+            accessors.append({"bufferView": add(colours.tobytes(), 34962), "componentType": 5121, "normalized": True,
+                              "count": len(pos), "type": "VEC4"})
+            attributes["COLOR_0"] = len(accessors) - 1
+            part = Part(part.name, part.positions, part.triangles, part.colour, alpha="OPAQUE" if part.alpha == "MASK" else part.alpha,
+                        material=part.material)
+        if part.name not in by_name:
+            by_name[part.name] = []
+            order.append(part.name)
+        by_name[part.name].append({"attributes": attributes, "indices": a_pos + 2, "material": material(part)})
+    for name in order:
+        meshes.append({"name": name, "primitives": by_name[name]})
+        nodes.append({"name": name, "mesh": len(meshes) - 1})
+    used_images = sorted(texture_of)
+    image_index = {i: k for k, i in enumerate(used_images)}
+    for t in textures:
+        t["source"] = image_index[t["source"]]
+    image_docs = []
+    for i in used_images:
+        data, mime = images[i]  # type: ignore[index]
+        image_docs.append({"bufferView": add(data, None), "mimeType": mime})
     while len(blob) % 4:
         blob.append(0)
     doc = {
@@ -93,6 +175,12 @@ def write(path: str | Path, parts: list[Part], *, extras: dict | None = None) ->
         "bufferViews": views,
         "buffers": [{"byteLength": len(blob)}],
     }
+    doc["extensionsUsed"] = ["KHR_mesh_quantization"]
+    doc["extensionsRequired"] = ["KHR_mesh_quantization"]
+    if textures:
+        doc["textures"] = textures
+        doc["images"] = image_docs
+        doc["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]
     if extras:
         doc["extras"] = extras
     text = json.dumps(doc, separators=(",", ":")).encode()

@@ -157,7 +157,7 @@ def test_tracks_and_their_layouts(tmp_path, capsys):
 def test_course_places_the_models_and_carries_the_lines(tmp_path):
     install = make_install(tmp_path)
     out = tmp_path / "courses"
-    assert cli.main(["course", "test_ring@layout_gp", "--install", str(install), "-o", str(out)]) == 0
+    assert cli.main(["course", "test_ring@layout_gp", "--install", str(install), "-o", str(out), "--no-scenery"]) == 0
     info = json.loads((out / "test_ring__layout_gp.course.json").read_text())
     assert info["name"] == "Test Ring GP" and info["trackName"] == "Test Ring" and info["length"] == pytest.approx(880, abs=0.5)
     assert info["latitude"] == 44.25 and info["longitude"] == 11.5
@@ -180,15 +180,16 @@ def test_course_places_the_models_and_carries_the_lines(tmp_path):
     assert doc["extras"]["game"] == "assetto-corsa-evo"
     # The kerb model is placed 6.5 m left of its own origin.
     g = Game(install)
-    course = track.build(g, track.find_layout(g, "test_ring", "layout_gp"), log=lambda *a: None)
+    course = track.build(g, track.find_layout(g, "test_ring", "layout_gp"), scenery=False, log=lambda *a: None)
     kerbs = next(p for p in course.parts if p.name == "ground:kerbs")
     assert kerbs.positions[:, 0].min() == pytest.approx(-7) and kerbs.positions[:, 0].max() == pytest.approx(-6)
-    assert cli.main(["course", "test_ring@layout_gp", "--install", str(install), "-o", str(out), "--scenery"]) == 0
+    assert cli.main(["course", "test_ring@layout_gp", "--install", str(install), "-o", str(out), "--no-trees"]) == 0
     info = json.loads((out / "test_ring__layout_gp.course.json").read_text())
-    assert info["parts"]["scenery:objects"] == 2 and "scenery:trees" not in info["parts"]  # the stand
-    assert cli.main(["course", "test_ring@layout_gp", "--install", str(install), "-o", str(out), "--scenery", "--trees"]) == 0
+    assert info["parts"]["structure:objects"] == 2 and "structure:trees" not in info["parts"]  # the stand
+    assert cli.main(["course", "test_ring@layout_gp", "--install", str(install), "-o", str(out)]) == 0
     info = json.loads((out / "test_ring__layout_gp.course.json").read_text())
-    assert info["parts"]["scenery:trees"] == 4  # two birches of two triangles
+    assert info["parts"]["structure:trees"] == 4  # two birches of two triangles
+    assert info["version"] == track.FORMAT_VERSION
 
 
 def test_course_from_a_session_file(tmp_path, capsys):

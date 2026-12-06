@@ -57,7 +57,7 @@ options:
 
 ```text
 usage: heat3d-acevo-maps course [-h] [-o OUT] [--install INSTALL] [--no-mods]
-                                [--scenery] [--trees]
+                                [--no-scenery] [--no-trees] [--no-colours]
                                 [--detail-budget DETAIL_BUDGET]
                                 target
 
@@ -71,8 +71,11 @@ options:
                         $HEAT3D_LEVELS/assetto-corsa-evo/courses, else here)
   --install INSTALL     the game's folder, when it is in no Steam library
   --no-mods             the game's own package only, no mod packages
-  --scenery             also the track's other models (buildings, stands)
-  --trees               also trees and bushes (with --scenery)
+  --no-scenery          only the road, kerbs, grass, sand and barriers, no
+                        buildings or stands
+  --no-trees            no trees and bushes
+  --no-colours          one plain colour per kind of surface, not each
+                        material's own
   --detail-budget DETAIL_BUDGET
                         a ceiling on the scenery's triangles (default
                         4,000,000)
