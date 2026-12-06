@@ -2,8 +2,9 @@
 Kunos packages (`.kspkg`): Assetto Corsa EVO keeps its content in one big
 package, `content.kspkg`, and mods come as packages of their own.
 
-A package is its files' bytes one after another, then a file table of fixed
-size at the very end: 0x20000 entries of 0x100 bytes each (32 MiB).
+A package is its files' bytes one after another, then a file table at the very
+end: a fixed number of entries of 0x100 bytes each, 0x20000 (32 MiB) in the
+game's early builds, 0x40000 (64 MiB) since; the reader finds which.
 
     entry +0x00  char[0xE0]  the file's path (`content\\cars\\<id>\\...`), NUL-padded
           +0xE0  int32       (padding)
@@ -31,6 +32,8 @@ import numpy as np
 ENTRY = 0x100
 ENTRIES = 0x20000
 TABLE = ENTRIES * ENTRY
+#: The table sizes (in entries) looked for, largest first.
+SIZES = (0x200000, 0x100000, 0x80000, 0x40000, 0x20000)
 FLAG_FOLDER = 0x1
 FLAG_XOR = 0x100
 
@@ -61,9 +64,15 @@ def xor(data: bytes | bytearray | memoryview, key: bytes, phase: int = 0) -> byt
     n = len(data)
     if n == 0:
         return b""
-    k = np.frombuffer(key, dtype=np.uint8)
-    reps = np.resize(np.roll(k, -(phase % 8)), n)
-    return (np.frombuffer(bytes(data), dtype=np.uint8) ^ reps).tobytes()
+    # The key turned to start at `phase`, then 8 bytes at a time; the tail past the last whole 8 bytes alone.
+    turned = np.roll(np.frombuffer(key, dtype=np.uint8), -(phase % 8))
+    buf = np.frombuffer(bytes(data), dtype=np.uint8).copy()
+    whole = n - n % 8
+    if whole:
+        buf[:whole].view("<u8")[:] ^= turned.view("<u8")[0]
+    if n % 8:
+        buf[whole:] ^= turned[: n % 8]
+    return buf.tobytes()
 
 
 def fnv1_64(text: str) -> int:
@@ -86,6 +95,49 @@ def key_of(table: bytes) -> bytes:
     return bytes(key)
 
 
+def _entry(e: bytes, data_end: int) -> Entry | None | bool:
+    """One decoded table entry: an Entry, None for an unused slot, False for bytes that are no entry."""
+    if not any(e):
+        return None
+    flags, plen = struct.unpack_from("<Hh", e, 0xE4)
+    h, fsize, off = struct.unpack_from("<QQQ", e, 0xE8)
+    if not 0 < plen <= 0xE0 or any(e[plen:0xE0]) or 0 in e[:plen]:
+        return False
+    try:
+        p = e[:plen].decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if not flags & FLAG_FOLDER and off + fsize > data_end:
+        return False
+    return Entry(p.replace("\\", "/"), flags, fsize, off, h)
+
+
+def _candidates(f, size: int, key: bytes) -> list[int]:
+    """The table sizes whose first 64 entries all read as entries or unused slots, largest first."""
+    out = []
+    for n in SIZES:
+        start = size - n * ENTRY
+        if start < 0:
+            continue
+        f.seek(start)
+        head = xor(f.read(64 * ENTRY), key)
+        if all(_entry(head[i:i + ENTRY], start) is not False for i in range(0, len(head), ENTRY)):
+            out.append(n)
+    return out
+
+
+def _parse(table: bytes, n: int, data_end: int) -> tuple[list[Entry], int]:
+    rec = np.frombuffer(table, dtype=np.uint8).reshape(n, ENTRY)
+    entries, bad = [], 0
+    for i in np.flatnonzero(rec.any(axis=1)):
+        e = _entry(rec[i].tobytes(), data_end)
+        if e is False:
+            bad += 1
+        elif e is not None:
+            entries.append(e)
+    return entries, bad
+
+
 class Package:
     """One `.kspkg`, opened for reading. `files` maps each file's lower-case path to its entry."""
 
@@ -94,31 +146,19 @@ class Package:
         size = self.path.stat().st_size
         if size < TABLE:
             raise Unreadable(f"{self.path.name}: {size} bytes, smaller than a package's file table")
-        with open(self.path, "rb") as f:
-            f.seek(size - TABLE)
-            raw = f.read(TABLE)
-        self.key = key_of(raw)
-        table = xor(raw, self.key)
-        self.data_end = size - TABLE
         self.entries: list[Entry] = []
-        rec = np.frombuffer(table, dtype=np.uint8).reshape(ENTRIES, ENTRY)
-        used = np.flatnonzero(rec.any(axis=1))
-        for i in used:
-            e = rec[i].tobytes()
-            flags, plen = struct.unpack_from("<Hh", e, 0xE4)
-            h, fsize, off = struct.unpack_from("<QQQ", e, 0xE8)
-            name = e[: max(0, min(plen, 0xE0))] if 0 < plen <= 0xE0 else e[:0xE0].split(b"\0", 1)[0]
-            try:
-                p = name.decode("utf-8")
-            except UnicodeDecodeError:
-                raise Unreadable(f"{self.path.name}: entry {i} has no readable path; not a Kunos package")
-            if not p:
-                continue
-            if not flags & FLAG_FOLDER and (off + fsize > self.data_end):
-                raise Unreadable(f"{self.path.name}: entry {p} points past the package's data")
-            self.entries.append(Entry(p.replace("\\", "/"), flags, fsize, off, h))
+        with open(self.path, "rb") as f:
+            f.seek(size - ENTRY)
+            self.key = key_of(f.read(ENTRY))
+            for n in _candidates(f, size, self.key):
+                f.seek(size - n * ENTRY)
+                entries, bad = _parse(xor(f.read(n * ENTRY), self.key), n, size - n * ENTRY)
+                if entries and bad <= max(8, len(entries) // 100):
+                    self.entries, self.unreadable_entries, self.table_entries = entries, bad, n
+                    break
         if not self.entries:
-            raise Unreadable(f"{self.path.name}: an empty file table; not a Kunos package")
+            raise Unreadable(f"{self.path.name}: no file table at its end; not a Kunos package")
+        self.data_end = size - self.table_entries * ENTRY
         self.files = {e.path.lower(): e for e in self.entries if not e.is_folder}
 
     def __contains__(self, path: str) -> bool:
@@ -178,10 +218,10 @@ class Content:
 
 
 def write_package(path: str | Path, files: dict[str, bytes], key: bytes, *, xor_files: bool = True,
-                  folders: tuple[str, ...] = ()) -> None:
+                  folders: tuple[str, ...] = (), entries: int = 0x40000) -> None:
     """A package laid out as the game's are (for the tests' made-up content)."""
     data = bytearray()
-    table = bytearray(TABLE)
+    table = bytearray(entries * ENTRY)
     i = 0
     for folder in folders:
         name = folder.replace("/", "\\").encode()

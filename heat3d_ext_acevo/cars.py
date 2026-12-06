@@ -3,13 +3,23 @@ Assetto Corsa EVO cars, from the user's own install: the catalogue (each car's
 card as its JSON files give it) and a car file for the 3DHeat viewer with every
 car in its own shape at its true size.
 
-A car's models are `.mesh` files under its folder, each with its levels of
-detail and a rigid bone tree; the vertices are in the car's resting pose. The
-wheels are what follows the wheel bones (`..._LF`, `..._RF`, `..._LR`, `..._RR`
-or `FL`/`FR`/`RL`/`RR` in a bone's name with `WHEEL` or `TYRE`/`TIRE`/`RIM`),
-the rest is the body. The cockpit, the driver, collision and shadow models are
-left out. The car's axes come from its wheels: x right, y up from the road, z
-forward, about the wheels' middle.
+A car's outside is `meshes/<name>_exterior.mesh`, with its levels of detail
+and a rigid bone tree (`CAR_BODY`, `HUB_LF`, `WHEEL_LF`, `DISC_LF`, ...); the
+vertices are in the car's resting pose, the car's left at +x, its front at +z,
+the road at y = 0. The rims are models of their own (`<name>_rim_lf.mesh`, ...,
+centred on the wheel's axle) and the tyres shared ones under
+`cars/common_assets/parts/tyres/`; the car's `skins/*.rimmesh` names both, and
+both sit at the `WHEEL_xx` bones. The wheels are the rims, the tyres and what
+follows the wheel bones (`WHEEL`, `TYRE`/`TIRE`, `RIM`, `DISC`, `HUB` with
+`LF`/`RF`/`LR`/`RR` or `FL`/`FR`/`RL`/`RR` in a bone's name); the rest is the
+body. The interior, the driver, belts, nets, collision and shadow models and
+the optional parts are left out. The car's axes in the file come from its
+wheels: x right, y up from the road, z forward, about the wheels' middle.
+
+The card: the name and mass from `data/cardata.car` (a protobuf: 1 { 1 mass in
+kg, 2 name }), the make from the game's English names
+(`uiresources/localization/en.cars.release.loc`, `brand_<id>=<name>`), and
+any JSON card a mod brings.
 
 The car file is made on the machine the game is on, for that machine's viewer:
 the shapes are the game's, and the file is never shared.
@@ -28,6 +38,7 @@ import numpy as np
 
 from . import __version__, mesh
 from .content import Game, Item, pick, strings_of
+from .protobuf import Malformed, Message
 
 MAGIC = b"H3DCARS2"
 FORMAT_VERSION = 2
@@ -64,6 +75,8 @@ class Car:
     item: Item
     cards: list[tuple[str, dict]] = field(default_factory=list)
     data_strings: dict[int, list[str]] = field(default_factory=dict)
+    data: Message | None = None  # data/cardata.car
+    make: str = ""  # from the game's names
 
     @property
     def id(self) -> str:
@@ -79,12 +92,20 @@ class Car:
     @property
     def name(self) -> str:
         v = self._get("name", "displayName", "display_name", "screenName", "fullName", "model_name", "title")
-        return str(v).strip() if isinstance(v, (str, int, float)) else self.id
+        if isinstance(v, (str, int, float)):
+            return str(v).strip()
+        one = self.data.msg(1) if self.data else None
+        return one.str(2).strip() if one is not None and one.str(2).strip() else self.id
 
     @property
     def brand(self) -> str:
         v = self._get("brand", "manufacturer", "make", "maker")
-        return str(v).strip() if isinstance(v, (str, int, float)) else ""
+        return str(v).strip() if isinstance(v, (str, int, float)) else self.make
+
+    def mass(self) -> float | None:
+        one = self.data.msg(1) if self.data else None
+        m = one.float(1) if one is not None else 0.0
+        return round(m, 1) if 200 < m < 20000 else None
 
     def year(self) -> int | None:
         v = self._get("year", "modelYear", "model_year")
@@ -112,7 +133,7 @@ class Car:
             "drivetrain": next((d for d in ("AWD", "4WD", "RWD", "FWD") if d in drive), None),
             "powerBhp": num("bhp", "power", "powerBhp", "hp", "max_power"),
             "torqueNm": num("torque", "torqueNm", "max_torque"),
-            "weightKg": num("weight", "mass", "weightKg"),
+            "weightKg": num("weight", "mass", "weightKg") or self.mass(),
             "topSpeedKmh": num("topspeed", "topSpeed", "top_speed", "vmax"),
             "origin": origin,
         }
@@ -123,15 +144,42 @@ class Car:
         return {k: v for k, v in out.items() if v not in (None, [], "")}
 
 
+BRANDS = "uiresources/localization/en.cars.release.loc"
+
+
+def brands(game: Game) -> dict[str, str]:
+    """The game's makes by their ids (`brand_alfa_romeo=Alfa Romeo`)."""
+    try:
+        text = game.read(BRANDS).decode("utf-8-sig", "replace")
+    except KeyError:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        key, eq, value = line.partition("=")
+        if eq and key.strip().lower().startswith("brand_") and value.strip():
+            out[key.strip().lower()[6:]] = value.strip()
+    return out
+
+
+def make_of(car_id: str, makes: dict[str, str]) -> str:
+    """A car's make by its id (`ks_alfa_romeo_75_turbo_evo` -> `alfa_romeo`), the longest that fits."""
+    rest = re.sub(r"^[a-z]{2,3}_", "", car_id.lower()) + "_"
+    hits = [k for k in makes if rest.startswith(k + "_") or car_id.lower().startswith(k + "_")]
+    return makes[max(hits, key=len)] if hits else ""
+
+
 def all_cars(game: Game) -> list[Car]:
     out = []
+    makes = brands(game)
     for item in game.cars.values():
-        car = Car(item, game.json_cards(item))
-        data = [f for f in item.files if f.lower().endswith(".car")]
+        car = Car(item, game.json_cards(item), make=make_of(item.id, makes))
+        data = sorted((f for f in item.files if f.lower().endswith(".car")), key=lambda f: "cardata" not in f.lower())
         if data:
             try:
-                car.data_strings = strings_of(game.read(data[0]))
-            except Exception:
+                raw = game.read(data[0])
+                car.data_strings = strings_of(raw)
+                car.data = Message.parse(raw)
+            except (KeyError, Malformed, ValueError):
                 pass
         out.append(car)
     return out
@@ -236,6 +284,7 @@ class Model:
     path: str
     mesh: mesh.Mesh
     corner: int | None  # the whole model is one wheel (by its file name)
+    place: np.ndarray | None = None  # where it sits on the car (4x4, row vectors): a rim or tyre at its wheel bone
 
 
 def pieces(pos: np.ndarray, nrm: np.ndarray | None, tri: np.ndarray, mat: np.ndarray) -> list[Piece]:
@@ -271,11 +320,16 @@ def _split(models: list[Model], level: int) -> dict[int | None, list[tuple[np.nd
         lod = md.mesh.lods[min(level, len(md.mesh.lods) - 1)]
         if not len(lod.indices):
             continue
+        positions = lod.positions.astype(np.float64)
+        normals = lod.normals
+        if md.place is not None:
+            positions = positions @ md.place[:3, :3] + md.place[3, :3]
+            normals = None if normals is None else normals.astype(np.float64) @ md.place[:3, :3]
         fmat = lod.material_of_faces()
         names = [r.material or "default" for r in lod.ranges] or ["default"]
         mat_names = [names[k] if k >= 0 else names[0] for k in fmat]
         if md.corner is not None:
-            out.setdefault(md.corner, []).append((lod.positions.astype(np.float64), lod.normals, lod.indices, mat_names))
+            out.setdefault(md.corner, []).append((positions, normals, lod.indices, mat_names))
             continue
         vcorner = np.full(len(lod.positions), -1, dtype=np.int32)
         if lod.bone_of is not None and lod.bones:
@@ -286,7 +340,7 @@ def _split(models: list[Model], level: int) -> dict[int | None, list[tuple[np.nd
         for c in np.unique(fc):
             sel = fc == c
             key = None if c < 0 else int(c)
-            out.setdefault(key, []).append((lod.positions.astype(np.float64), lod.normals, lod.indices[sel],
+            out.setdefault(key, []).append((positions, normals, lod.indices[sel],
                                             [m for m, s in zip(mat_names, sel) if s]))
     return out
 
@@ -362,17 +416,80 @@ def shape(models: list[Model], *, max_levels: int = 4) -> Shape | None:
     return Shape(lods, entries, wheels, [], float(body[:, 1].max()), float(np.ptp(body[:, 2])))
 
 
-def car_models(game: Game, car: Car) -> list[Model]:
-    """The car's outside models: its `.mesh` files but the hidden kinds, each read once."""
-    out = []
-    for f in car.item.under(".mesh"):
-        if HIDDEN.search(Path(f).stem):
-            continue
+SUFFIX = ("lf", "rf", "lr", "rr")
+
+
+def _read(game: Game, path: str) -> mesh.Mesh | None:
+    try:
+        return mesh.read(game.read(path))
+    except (mesh.Unreadable, KeyError):
+        return None
+
+
+def _norm_path(p: str) -> str:
+    return p.replace("\\", "/").lower()
+
+
+def wheel_parts(game: Game, car: Car) -> tuple[list[str | None], list[str | None]]:
+    """The rim model and the tyre model of each wheel (LF, RF, LR, RR), as the car's `skins/*.rimmesh` name them:
+    each names a left and a right rim (5, 6; 7 and 8 their blurred copies) and the tyre (9, a `.tyremesh` with
+    a `.mesh` beside it). The first rim set (by name) that fits an axle is the one drawn: rims named `_lr`/`_rr`
+    go on the rear, and a set named for the front only (most road cars) goes on all four."""
+    rims: list[str | None] = [None] * 4
+    tyres: list[str | None] = [None] * 4
+    sets = []
+    for f in sorted(car.item.under(".rimmesh")):
         try:
-            m = mesh.read(game.read(f))
-        except mesh.Unreadable:
+            m = Message.parse(game.read(f))
+        except (KeyError, Malformed):
             continue
-        out.append(Model(f, m, corner_of(Path(f).stem)))
+        left, right, tyre = m.str(5), m.str(6), m.str(9)
+        sets.append((_norm_path(left), _norm_path(right), _norm_path(tyre)))
+    for strict in (True, False):  # a set named for the axle first; else the front set on all four (most road cars)
+        for left, right, tyre in sets:
+            for k, path in enumerate((left, right, left, right)):
+                if not path or rims[k] is not None:
+                    continue
+                named = re.search(r"_([lr][fr])$", path.rsplit(".", 1)[0])
+                if strict and named and named.group(1)[1] != ("f" if k < 2 else "r"):
+                    continue
+                rims[k] = path
+                if tyre:
+                    mesh_path = tyre.rsplit(".", 1)[0] + ".mesh"
+                    tyres[k] = mesh_path if mesh_path in game.content else None
+    return rims, tyres
+
+
+def car_models(game: Game, car: Car) -> list[Model]:
+    """The car's outside: its exterior model, and the rims and tyres at its wheel bones. A car without an
+    exterior model (a mod made another way) is all its `.mesh` files but the hidden kinds."""
+    exterior = sorted(f for f in car.item.under("_exterior.mesh") if "/parts/" not in f.lower())
+    if not exterior:
+        out = []
+        for f in car.item.under(".mesh"):
+            if HIDDEN.search(Path(f).stem):
+                continue
+            m = _read(game, f)
+            if m is not None:
+                out.append(Model(f, m, corner_of(Path(f).stem)))
+        return out
+    body = _read(game, exterior[0])
+    if body is None:
+        return []
+    out = [Model(exterior[0], body, None)]
+    bones = bone_world(body.lods[0].bones) if body.lods[0].bones else {}
+    by_upper = {k.upper(): v for k, v in bones.items()}
+    rims, tyres = wheel_parts(game, car)
+    for k, side in enumerate(SUFFIX):
+        at = by_upper.get(f"WHEEL_{side.upper()}")
+        if at is None:
+            continue
+        place = np.eye(4)
+        place[3, :3] = at[3, :3]  # the rims and tyres face the right way already: only moved
+        for path in (rims[k], tyres[k]):
+            m = _read(game, path) if path else None
+            if m is not None:
+                out.append(Model(path, m, k, place))
     return out
 
 

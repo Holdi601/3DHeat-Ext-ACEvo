@@ -111,7 +111,7 @@ def cmd_course(a) -> int:
             return 2
     else:
         track, _, layout = target.partition("@")
-    lay = find_layout(g, track, layout)
+    lay = find_layout(g, track, layout, warn=lambda t: print(t, file=sys.stderr))
     if lay is None:
         print(f"no track {target} in the game's packages; `{TOOL} tracks` lists them", file=sys.stderr)
         return 2

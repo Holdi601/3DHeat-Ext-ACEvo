@@ -19,7 +19,7 @@ from . import kspkg
 from .install import packages
 from .protobuf import Malformed, Message
 
-SHARED = {"common_assets", "common", "shared", "_common", "templates", "template"}
+SHARED = {"common_assets", "common_phsx", "common", "shared", "_common", "templates", "template"}
 
 
 def read_json_bytes(raw: bytes) -> dict | list | None:

@@ -1,33 +1,41 @@
 """
 Assetto Corsa EVO tracks, from the user's own install, as 3DHeat courses.
 
-A track is a folder of the content tree, `content/tracks/<track id>/`: its
-models (`.mesh`) and its layouts' data and cards. The course is the track's
-models sorted by what their materials are (road, kerbs, grass, sand, barriers,
-the rest as scenery), in the game's own world coordinates (metres, Y up): the
-frame the shared-memory telemetry uses, so a lap drawn over it needs no
-transform.
+A track is a folder of the content tree, `content/tracks/<track id>/`, with
+its main scene `<track id>.scene` (see scene.py): the nodes that place the
+track's models (`.mesh`) in the world, and containers that place further
+scenes. Each layout is such a container, a scene holding the layout's splines:
+its centre line, track limits, ideal line and pit lane. Grids, pit boxes and
+timing gates sit in scenes of their own, named after the layout they serve
+(`spawnpoints_grid_layout_gp`, `timelines_layout_gp`) or shared by all.
+
+The course is the track's models sorted by what they are (road, kerbs, grass,
+sand, barriers, the rest as scenery) in the game's own world coordinates
+(metres, Y up): the frame the shared-memory telemetry uses, so a lap drawn
+over it needs no transform. Models in a scene named after another layout (its
+barriers, its marshals) are left out of this layout's course.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from . import __version__, glb, mesh
+from . import __version__, glb, mesh, scene
 from .content import Game, Item, pick
 
 GAME = "assetto-corsa-evo"
 CATEGORY = [
     (re.compile(r"kerb|curb|rumble|sausage", re.I), "ground:kerbs"),
-    (re.compile(r"wall|barrier|guard|fence|tyre|tire|armco|rail|catch|tecpro|concrete_block|jersey", re.I), "structure:barriers"),
+    (re.compile(r"wall|barrier|guard|fence|tyre|tire|armco|rail|catch|tecpro|concrete_block|jersey|wll", re.I), "structure:barriers"),
     (re.compile(r"sand|gravel|dirt|trap", re.I), "ground:sand"),
-    (re.compile(r"grass|ground|terrain|soil|meadow|field|lawn|verge", re.I), "ground:terrain"),
-    (re.compile(r"road|asphalt|tarmac|track|pit|concrete|runoff|run_off|paint_line|lines?_|bridge", re.I), "ground:road"),
+    (re.compile(r"grass|green|ground|terrain|soil|meadow|field|lawn|verge|border", re.I), "ground:terrain"),
+    (re.compile(r"road|asph|tarmac|track|pit|concrete|runoff|run_off|line|marks|starts?\b|grid", re.I), "ground:road"),
 ]
 COLOUR = {
     "ground:road": (0.30, 0.31, 0.33, 1.0),
@@ -36,9 +44,121 @@ COLOUR = {
     "ground:sand": (0.76, 0.67, 0.47, 1.0),
     "structure:barriers": (0.72, 0.72, 0.70, 1.0),
     "scenery:objects": (0.55, 0.55, 0.52, 1.0),
+    "scenery:trees": (0.22, 0.36, 0.20, 1.0),
+    "line:racing": (0.95, 0.80, 0.20, 1.0),
+    "line:pit": (0.30, 0.65, 0.95, 1.0),
+    "marker:start-finish": (1.0, 1.0, 1.0, 1.0),
+    "marker:sector": (0.95, 0.55, 0.15, 1.0),
 }
-SKIP = re.compile(r"collid|shadow|_phys|physics|occluder|_cam|camera|sky|cloud|horizon|crowd|people|spectator|_blur", re.I)
-TREES = re.compile(r"tree|bush|foliage|plant|vegetation|forest|hedge", re.I)
+SKIP = re.compile(r"collid|shadow|_phys|physics|occluder|_cam|camera|sky|cloud|horizon|crowd|people|spectator|_blur|decal", re.I)
+TREES = re.compile(r"tree|bush|foliage|plant|vegetation|forest|hedge|ivy", re.I)
+#: Container scenes with nothing for a course: cameras, sounds, people, the academy's cones.
+NOT_WALKED = re.compile(r"academy|camera|cam_seq|people|crowd|marshal|fmod|sound|vr_cam|tv\d?_cam", re.I)
+CENTRE = re.compile(r"cent(er|re)", re.I)
+#: The scenes of start positions, by name: the grid, the pit boxes, the hot lap's start.
+GRID = re.compile(r"^(?!.*(pit|hotlap)).*(grid|spawnpoints_race|starting|start_pos)")
+PITS = re.compile(r"pit(lane|_spawn)|spawnpoints_pit")
+HOTLAP = re.compile(r"hotlap")
+#: Models above this many triangles that are no ground are drawn from their next level of detail.
+COARSE_FROM = 2000
+
+
+def _stem(path: str) -> str:
+    return path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in re.split(r"[^a-z0-9]+", text.lower()) if t]
+
+
+def _norm(text: str) -> str:
+    return "".join(_tokens(text))
+
+
+def line_length(p: np.ndarray | None, *, closed: bool | None = None) -> float:
+    if p is None or len(p) < 2:
+        return 0.0
+    d = float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum())
+    gap = float(np.linalg.norm(p[-1] - p[0]))
+    if closed is None:
+        closed = gap < 60
+    return d + (gap if closed else 0.0)
+
+
+@dataclass
+class TrackScene:
+    """A track's main scene and everything it places, read once."""
+
+    track: str
+    main: str
+    nodes: list[scene.Node]
+    missing: list[str]
+    info: dict
+    layouts: dict[str, scene.Node]  # layout key (its scene's name) -> the container placing it
+    placed_by: dict[str, set[str]] = field(default_factory=dict)  # scene path -> the names of the containers placing it
+
+    def named_for(self, path: str, layout: str) -> bool:
+        """Whether a container placing the scene names the layout (`spawnpoints_grid_layout_gp+east`)."""
+        short = [t for t in _tokens(layout) if t != "layout"]
+        for name in self.placed_by.get(path, ()):
+            toks = _tokens(name)
+            if short and any(toks[i:i + len(short)] == short for i in range(len(toks) - len(short) + 1)):
+                return True
+        return False
+
+    def owner(self, path: str) -> str | None:
+        """The layout a scene belongs to by its name (`barriers_layout_gp` -> `layout_gp`), else None (all)."""
+        stem = _stem(path)
+        if stem in self.layouts:
+            return stem
+        hits = [k for k in self.layouts if k in stem]
+        if not hits:
+            toks = _tokens(stem)
+            for k in self.layouts:
+                short = [t for t in _tokens(k) if t != "layout"]
+                if short and any(toks[i:i + len(short)] == short for i in range(len(toks) - len(short) + 1)):
+                    hits.append(k)
+        return max(hits, key=len) if hits else None
+
+    def belongs(self, node: scene.Node, layout: str | None) -> bool:
+        """Whether a node is part of `layout`'s course: in no other layout's scene."""
+        for s in node.chain[1:]:
+            o = self.owner(s)
+            if o is not None and o != layout:
+                return False
+        return True
+
+
+def track_scene(game: Game, item: Item) -> TrackScene | None:
+    """The track's main scene, walked (cached per game); None when the track has none."""
+    cache: dict[str, TrackScene | None] = game.__dict__.setdefault("_track_scenes", {})
+    key = item.id.lower()
+    if key in cache:
+        return cache[key]
+    files = {f.lower(): f for f in item.files}
+    main = files.get(f"{item.prefix}{item.id}.scene".lower())
+    if main is None:
+        tops = [f for f in item.files if f.lower().endswith(".scene") and f.count("/") == item.prefix.count("/")]
+        main = tops[0] if len(tops) == 1 else None
+    ts = None
+    if main:
+        w = scene.walk(game.read, main, skip=lambda name, path: bool(NOT_WALKED.search(path) or NOT_WALKED.search(name)))
+        info: dict = next((n.track_info() for n in w.nodes if n.type == "Track Info"), {})
+        by_scene: dict[str, list[scene.Node]] = {}
+        for n in w.nodes:
+            by_scene.setdefault(n.scene, []).append(n)
+        layouts: dict[str, scene.Node] = {}
+        for n in w.nodes:
+            inner = n.contains
+            if inner and any(k.type == "Spline" and CENTRE.search(k.name) for k in by_scene.get(inner, [])):
+                layouts.setdefault(_stem(inner), n)
+        placed: dict[str, set[str]] = {}
+        for n in w.nodes:
+            if n.contains:
+                placed.setdefault(n.contains, set()).add(n.name)
+        ts = TrackScene(item.id, main, w.nodes, w.missing, info, dict(sorted(layouts.items())), placed)
+    cache[key] = ts
+    return ts
 
 
 @dataclass
@@ -47,21 +167,60 @@ class Layout:
     layout: str
     item: Item
     card: dict = field(default_factory=dict)
+    scene: TrackScene | None = None
 
     @property
     def id(self) -> str:
         return f"{self.track}@{self.layout}" if self.layout else self.track
 
     @property
+    def track_title(self) -> str:
+        name = (self.scene.info.get("name") if self.scene else None) or self.track.replace("_", " ")
+        small = {"of", "the", "de", "la", "le", "di", "del", "and", "am"}
+
+        def word(i: int, w: str) -> str:
+            if i and w.lower() in small:
+                return w.lower()
+            return "-".join(p[:1].upper() + p[1:].lower() if len(p) > 3 or not p.isupper() else p for p in w.split("-"))
+
+        return " ".join(word(i, w) for i, w in enumerate(name.split()))
+
+    @property
     def title(self) -> str:
         v = pick(self.card, "name", "displayName", "display_name", "screenName", "title") if self.card else None
-        return str(v).strip() if isinstance(v, (str, int, float)) else f"{self.track} {self.layout}".strip()
+        if isinstance(v, (str, int, float)):
+            return str(v).strip()
+        drop = {"layout", "track", *_tokens(self.track), *_tokens(self.track_title)}
+        words = [w for w in _tokens(self.layout) if w not in drop]
+        rest = " ".join(w.upper() if len(w) <= 3 else w.capitalize() for w in words)
+        return f"{self.track_title} {rest}".strip()
+
+    def nodes(self) -> list[scene.Node]:
+        """The nodes of this layout's own scene (its splines)."""
+        c = self.scene.layouts.get(self.layout.lower()) if self.scene and self.layout else None
+        return [n for n in self.scene.nodes if n.scene == c.contains] if c is not None else []
+
+    def spline(self, pattern: str) -> np.ndarray | None:
+        """The first of the layout's splines whose name matches."""
+        rx = re.compile(pattern, re.I)
+        for n in self.nodes():
+            if n.type == "Spline" and rx.search(n.name):
+                p = n.spline()
+                if p is not None and len(p) > 1:
+                    return p
+        return None
+
+    def centre(self) -> np.ndarray | None:
+        return self.spline(CENTRE.pattern)
 
     def length(self) -> float | None:
         v = pick(self.card, "length", "trackLength", "track_length", "lengthKm", "length_m") if self.card else None
+        if v is None:
+            c = self.centre()
+            return round(line_length(c), 1) if c is not None else None
         if isinstance(v, (int, float)):
             return float(v) * (1000 if v < 50 else 1)
-        m = re.search(r"([\d.,]+)\s*(km|m)?", str(v or "").replace(" ", ""))
+        m = re.search(r"([\d.,]+)\s*(km|m)?", str(v).replace(" ", ""))
         if not m:
             return None
         try:
@@ -70,36 +229,41 @@ class Layout:
             return None
         return value * 1000 if (m.group(2) or "").lower() == "km" or value < 50 else value
 
+    def mesh_nodes(self) -> list[scene.Node]:
+        if not self.scene:
+            return []
+        key = self.layout.lower() or None
+        return [n for n in self.scene.nodes if n.type in ("SMesh", "ISMesh") and self.scene.belongs(n, key)]
+
     def models(self) -> list[str]:
-        """The track's model files: those of the whole track, and this layout's own."""
-        out = []
-        for f in self.item.under(".mesh"):
-            rest = f[len(self.item.prefix):]
-            parts = rest.split("/")
-            # A model inside another layout's folder belongs to that layout alone.
-            other = [p for p in parts[:-1] if p.lower().startswith("layout") and p.lower() != (self.layout or "").lower()]
-            if not other:
-                out.append(f)
-        return out
+        """The model files the course draws from."""
+        if self.scene:
+            out = set()
+            for n in self.mesh_nodes():
+                path = n.mesh if n.type == "SMesh" else n.instanced
+                if path:
+                    out.add(path)
+            return sorted(out)
+        return self.item.under(".mesh")
 
     def sources(self, game: Game) -> list[Path]:
-        return [game.content.origin(self.models()[0])] if self.models() else []
+        first = self.scene.main if self.scene else (self.models() or [None])[0]
+        return [game.content.origin(first)] if first else []
 
 
 def layouts_of(game: Game, item: Item) -> list[Layout]:
-    """A track's layouts: each folder named `layout*` with a card or models of its own; else the track as one."""
+    """A track's layouts: the containers of its main scene that place a scene with a centre line. A track without
+    a scene (a mod made another way) is one layout of all its models."""
     cards = dict(game.json_cards(item))
-    found: dict[str, Layout] = {}
-    for f in item.files:
-        rest = f[len(item.prefix):].split("/")
-        for p in rest[:-1]:
-            if p.lower().startswith("layout") and p.lower() not in found:
-                card = next((d for k, d in cards.items() if f"/{p.lower()}/" in k.lower()), {})
-                found[p.lower()] = Layout(item.id, p, item, card)
-    if found:
-        return [found[k] for k in sorted(found)]
+    ts = track_scene(game, item)
+    if ts and ts.layouts:
+        out = []
+        for key in ts.layouts:
+            card = next((d for k, d in cards.items() if f"/{key}/" in k.lower() or _stem(k) == key), {})
+            out.append(Layout(item.id, key, item, card, ts))
+        return out
     card = next(iter(cards.values()), {}) if cards else {}
-    return [Layout(item.id, "", item, card)]
+    return [Layout(item.id, "", item, card, ts)]
 
 
 def all_layouts(game: Game) -> list[Layout]:
@@ -109,20 +273,43 @@ def all_layouts(game: Game) -> list[Layout]:
     return out
 
 
-def find_layout(game: Game, track: str, layout: str | None = "") -> Layout | None:
-    item = game.tracks.get(track.lower())
-    if item is None:
-        return None
-    lays = layouts_of(game, item)
-    for lay in lays:
-        if lay.layout.lower() == (layout or "").lower():
-            return lay
-    return lays[0] if lays and not layout else (lays[0] if len(lays) == 1 else None)
+def _names(lay: Layout) -> set[str]:
+    c = lay.scene.layouts.get(lay.layout.lower()) if lay.scene and lay.layout else None
+    names = {lay.layout, lay.layout.lower().removeprefix("layout_"), lay.title, lay.title[len(lay.track_title):],
+             c.name if c is not None else ""}
+    return {_norm(n) for n in names if _norm(n)}
+
+
+def find_layout(game: Game, track: str, layout: str | None = "", *, warn=None) -> Layout | None:
+    """A layout by the track's id or name and the layout's id or name. The telemetry names both in one text
+    (`imola gp`), so a track text of several words is also tried as the track and the layout."""
+    track = (track or "").strip()
+    tries = [(track, (layout or "").strip())]
+    if not layout:
+        words = track.split()
+        tries += [(" ".join(words[:i]), " ".join(words[i:])) for i in range(len(words) - 1, 0, -1)]
+    for t, l in tries:
+        item = game.tracks.get(t.lower()) or game.tracks.get(t.lower().replace(" ", "_"))
+        if item is None:
+            item = next((it for it in game.tracks.values()
+                         if _norm(t) and _norm(t) in {_norm(it.id), _norm(layouts_of(game, it)[0].track_title)}), None)
+        if item is None:
+            continue
+        lays = layouts_of(game, item)
+        if not l:
+            return lays[0]
+        for lay in lays:
+            if lay.layout.lower() == l.lower() or _norm(l) in _names(lay):
+                return lay
+        if warn:
+            warn(f"{item.id} has no layout {l!r}; using {lays[0].layout or 'its only layout'}")
+        return lays[0]
+    return None
 
 
 def category(path: str, material: str) -> str | None:
     """A model's part of the course by its material (or its file's name); None for scenery."""
-    for text in (material, Path(path).stem):
+    for text in (material, Path(path.replace("\\", "/")).stem):
         for pattern, name in CATEGORY:
             if pattern.search(text):
                 return name
@@ -136,46 +323,181 @@ class Course:
     skipped: list[str]
 
 
+def _r(a, digits: int = 2) -> list[float]:
+    return [round(float(v), digits) for v in a]
+
+
+def _line(p: np.ndarray) -> dict:
+    d = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+    return {"x": _r(p[:, 0]), "y": _r(p[:, 1]), "z": _r(p[:, 2]), "distance": _r(d, 1)}
+
+
+def _along(line: np.ndarray, point: np.ndarray) -> float:
+    """How far along a line the point nearest to `point` is."""
+    i = int(np.argmin(np.linalg.norm(line - point, axis=1)))
+    return float(np.linalg.norm(np.diff(line[: i + 1], axis=0), axis=1).sum())
+
+
+def _median_gap(points: np.ndarray, line: np.ndarray) -> float:
+    d = np.sqrt(((points[:, None, :] - line[None, :, :]) ** 2).sum(-1)).min(1)
+    return float(np.median(d))
+
+
+def _points(n: scene.Node) -> np.ndarray:
+    gates = n.gates() if n.type == "Zone" else []
+    return np.array([g.mean(axis=0) for g in gates]) if gates else n.position[None, :]
+
+
+def _pick_scene(lay: Layout, nodes: list[scene.Node], word: re.Pattern, line: np.ndarray | None,
+                gap: float = 25.0) -> list[scene.Node]:
+    """The nodes of the one scene (its name matching `word`) that serves this layout: the scene named after it (or
+    placed by a container naming it), else a shared one lying along `line` (its centre line, or its pit lane for
+    the pit boxes)."""
+    ts = lay.scene
+    groups: dict[str, list[scene.Node]] = {}
+    for n in nodes:
+        if word.search(_stem(n.scene)):
+            groups.setdefault(n.scene, []).append(n)
+    key = lay.layout.lower()
+    own = [g for s, g in groups.items() if ts.owner(s) == key] or [g for s, g in groups.items() if ts.named_for(s, key)]
+    if own:
+        return own[0]
+    shared = [g for s, g in groups.items() if ts.owner(s) is None and all(ts.belongs(n, key) for n in g)]
+    if line is None:
+        return shared[0] if len(shared) == 1 else []
+    best = []
+    for g in shared:
+        d = _median_gap(np.concatenate([_points(n) for n in g]), line)
+        if d < gap:
+            best, gap = g, d
+    return best
+
+
+def _gates(lay: Layout, centre: np.ndarray | None) -> list[dict]:
+    zones = [n for n in lay.scene.nodes if n.type == "Zone"]
+    out = []
+    up = np.array([0.0, 1.0, 0.0])
+    for z in _pick_scene(lay, zones, re.compile("timeline"), centre, 40.0):
+        for quad in z.gates():
+            if len(quad) != 4:
+                continue
+            # A gate is a thin quad across the track: corners 0 and 3 at one end, 1 and 2 at the other.
+            a, b = (quad[0] + quad[3]) / 2, (quad[1] + quad[2]) / 2
+            g: dict = {}
+            if centre is not None:
+                mid = (a + b) / 2
+                i = int(np.argmin(np.linalg.norm(centre - mid, axis=1)))
+                fwd = centre[min(i + 1, len(centre) - 1)] - centre[max(i - 1, 0)]
+                if np.dot(a - b, np.cross(up, fwd)) < 0:  # the car's left is up x forward
+                    a, b = b, a
+                g["distance"] = round(_along(centre, mid), 1)
+            out.append({"left": _r(a), "right": _r(b), **g})
+    if centre is not None and out:
+        # The game's centre lines start at the start and finish (measured on every track): the gate nearest the
+        # line's start is the finish, the rest follow along the line.
+        lap = max(line_length(centre), 1.0)
+        start = min(out, key=lambda g: min(g["distance"], lap - g["distance"]))["distance"]
+        out.sort(key=lambda g: (g["distance"] - start) % lap)
+    for i, g in enumerate(out):
+        g["index"] = i
+    return out
+
+
+def _spots(lay: Layout, word: re.Pattern, line: np.ndarray | None, gap: float = 25.0) -> list[list[float]]:
+    starts = [n for n in lay.scene.nodes if n.type == "Start Pos"]
+
+    def index(n: scene.Node) -> int:
+        m = n.payload.msg(104) if n.payload else None
+        if m is not None and m.has(2):
+            return m.int(2)
+        digits = re.findall(r"\d+", n.name)
+        return int(digits[-1]) if digits else 0
+
+    return [_r(n.position) for n in sorted(_pick_scene(lay, starts, word, line, gap), key=index)]
+
+
 def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = False, budget: int = 4_000_000,
           lod: int = 0, log=print) -> Course:
     groups: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
     skipped: list[str] = []
+    cache: dict[str, mesh.Mesh | None] = {}
     triangles = 0
-    for f in layout.models():
-        stem = Path(f).stem
-        if SKIP.search(stem) or (TREES.search(stem) and not trees):
-            continue
-        try:
-            m = mesh.read(game.read(f))
-        except mesh.Unreadable as e:
-            skipped.append(f"{Path(f).name}: {e}")
-            continue
-        level = m.lods[min(lod, len(m.lods) - 1)]
+
+    def read(path: str) -> mesh.Mesh | None:
+        key = path.replace("\\", "/").lower()
+        if key not in cache:
+            try:
+                cache[key] = mesh.read(game.read(path))
+            except (mesh.Unreadable, KeyError) as e:
+                skipped.append(f"{key.rsplit('/', 1)[-1]}: {e}")
+                cache[key] = None
+        return cache[key]
+
+    def add(path: str, m: mesh.Mesh, worlds: list[np.ndarray], level_index: int, forced: str | None = None):
+        nonlocal triangles
+        level = m.lods[min(level_index, len(m.lods) - 1)]
         if not len(level.indices):
-            continue
-        fmat = level.material_of_faces()
+            return
         names = [r.material for r in level.ranges] or [""]
+        if (forced is None and level_index + 1 < len(m.lods) and len(level.indices) > COARSE_FROM
+                and len(m.lods[level_index + 1].indices)
+                and not any((category(path, n) or "scenery").startswith("ground:") for n in names)):
+            # Guard rails, fences and buildings: their next level (a tenth of the triangles on the long tracks'
+            # rails) - the ground keeps its finest level, the laps lie on it.
+            level = m.lods[level_index + 1]
+            names = [r.material for r in level.ranges] or [""]
+        fmat = level.material_of_faces()
         for k in np.unique(fmat):
             name = names[k] if k >= 0 else names[0]
-            part = category(f, name)
+            part = forced or category(path, name)
             if part is None:
                 if not scenery:
                     continue
                 part = "scenery:objects"
-            faces = level.indices[fmat == k]
-            if part == "scenery:objects" and triangles + len(faces) > budget:
+            used, inv = np.unique(level.indices[fmat == k], return_inverse=True)
+            local = level.positions[used].astype(np.float64)
+            tri = inv.reshape(-1, 3)
+            for w in worlds:
+                if part.startswith("scenery:") and triangles + len(tri) > budget:
+                    break
+                triangles += len(tri)
+                groups.setdefault(part, []).append((scene.apply(w, local), tri))
+
+    if layout.scene:
+        for n in layout.mesh_nodes():
+            if n.type == "SMesh":
+                path = n.mesh
+                if not path or SKIP.search(_stem(path)) or SKIP.search(n.name) or (TREES.search(_stem(path)) and not trees):
+                    continue
+                m = read(path)
+                if m is not None:
+                    add(path, m, [n.world], lod)
+            elif trees and scenery:
+                got = n.instances()
+                if not got or SKIP.search(got[0]) or re.search(r"characters|people|marshal", got[0], re.I):
+                    continue
+                m = read(got[0])
+                if m is not None:
+                    add(got[0], m, got[1], len(m.lods) - 1, forced="scenery:trees")  # the coarsest level: many copies
+    else:
+        for f in layout.models():
+            stem = _stem(f)
+            if SKIP.search(stem) or (TREES.search(stem) and not trees):
                 continue
-            triangles += len(faces)
-            groups.setdefault(part, []).append((level.positions.astype(np.float64), faces))
+            m = read(f)
+            if m is not None:
+                add(f, m, [np.eye(4)], lod)
+
     parts = []
     for name, pieces in sorted(groups.items()):
         pos, tri, base = [], [], 0
         for p, t in pieces:
-            used, inv = np.unique(t, return_inverse=True)
-            pos.append(p[used])
-            tri.append(inv.reshape(-1, 3) + base)
-            base += len(used)
+            pos.append(p)
+            tri.append(t + base)
+            base += len(p)
         parts.append(glb.Part(name, np.concatenate(pos), np.concatenate(tri), COLOUR.get(name, (0.6, 0.6, 0.6, 1.0))))
+
+    first = layout.scene.main if layout.scene else (layout.models() or layout.item.files)[0]
     info: dict = {
         "format": "heat3d-acevo-track",
         "version": 1,
@@ -183,9 +505,14 @@ def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = Fa
         "track": layout.track,
         "layout": layout.layout,
         "name": layout.title,
-        "origin": game.origin(layout.models()[0]) if layout.models() else "game",
+        "trackName": layout.track_title,
+        "origin": game.origin(first),
         "extractor": __version__,
     }
+    if layout.scene:
+        for k in ("latitude", "longitude"):
+            if k in layout.scene.info:
+                info[k] = round(layout.scene.info[k], 6)
     length = layout.length()
     if length:
         info["length"] = round(length, 1)
@@ -193,7 +520,42 @@ def build(game: Game, layout: Layout, *, scenery: bool = False, trees: bool = Fa
         v = pick(layout.card, key) if layout.card else None
         if v not in (None, "", []):
             info[key] = v
+
+    if layout.scene and layout.layout:
+        centre = layout.centre()
+        ideal = layout.spline(r"ideal(?!.*orig)")
+        pit = layout.spline(r"pit")
+        if pit is None and centre is not None:
+            # A pit lane shared by the track's layouts: the one closest to this layout's centre line.
+            pits = [n.spline() for n in layout.scene.nodes if n.type == "Spline" and re.search(r"pit", n.name, re.I)
+                    and layout.scene.belongs(n, layout.layout.lower())]
+            pits = [p for p in pits if p is not None and len(p) > 1]
+            if pits:
+                pit = min(pits, key=lambda p: _median_gap(p[:: max(1, len(p) // 50)], centre))
+        lines = {"racingLine": ideal, "centreLine": centre, "limitsLeft": layout.spline(r"limits?_left|left_limit"),
+                 "limitsRight": layout.spline(r"limits?_right|right_limit"), "pitLane": pit}
+        for k, p in lines.items():
+            if p is not None:
+                info[k] = _line(p)
+        for name, p, width in (("line:racing", ideal if ideal is not None else centre, 0.6), ("line:pit", pit, 0.8)):
+            if p is not None:
+                verts, tris = glb.ribbon(p, width)
+                parts.append(glb.Part(name, verts, tris, COLOUR[name]))
+        for name, word, line, gap in (("grid", GRID, centre, 25.0), ("pits", PITS, pit if pit is not None else centre, 40.0),
+                                      ("hotlapStart", HOTLAP, centre, 25.0)):
+            spots = _spots(layout, word, line, gap)
+            if spots:
+                info[name] = spots
+        gates = _gates(layout, centre)
+        if gates:
+            info["timing"] = gates
+        for g in gates:
+            verts, tris = glb.ribbon(np.array([g["left"], g["right"]]), 1.0, lift=0.08)
+            name = "marker:start-finish" if g["index"] == 0 else f"marker:sector {g['index']}"
+            parts.append(glb.Part(name, verts, tris, COLOUR["marker:start-finish" if g["index"] == 0 else "marker:sector"]))
     info["parts"] = {p.name: int(len(p.triangles)) for p in parts}
+    if layout.scene and layout.scene.missing:
+        skipped += [f"{m}: not in the packages" for m in layout.scene.missing]
     if skipped:
         info["skipped"] = skipped
     return Course(parts, info, skipped)
@@ -213,3 +575,7 @@ def write(game: Game, layout: Layout, out_dir: Path, *, scenery: bool = False, t
     info.write_text(json.dumps(course.info, separators=(",", ":")), encoding="utf-8")
     log(f"wrote {model.name} ({size} bytes) and {info.name}")
     return [model, info]
+
+
+def warn(text: str) -> None:
+    print(text, file=sys.stderr)

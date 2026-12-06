@@ -5,12 +5,13 @@ gives the [3DHeat](https://github.com/Holdi601/3DHeat) viewer what it needs to
 show your driving on the real track:
 
 - every **track layout** as a 3D course: the road, kerbs, grass, sand and
-  barriers (buildings and stands with `--scenery`), the game's tracks and mod
-  tracks alike;
+  barriers (buildings and stands with `--scenery`, trees with `--trees`), its
+  ideal line, pit lane, track limits, grid, pit boxes and timing gates, the
+  game's tracks and mod tracks alike;
 - a **car file** with every car in its own shape at its true size, the wheels
   apart, for the Race tab;
-- the **catalogue**: each car's card (name, make, class, year, power, weight
-  where the game gives them), each track's layouts and lengths.
+- the **catalogue**: each car's card (name, make and weight; class, year and
+  power where a card gives them), each track's layouts and lengths.
 
 Your laps come from the game's telemetry, recorded by
 [3DHeat GameCapture](https://github.com/Holdi601/3DHeat-GameCapture)
@@ -110,20 +111,30 @@ install, no such track; the message says which).
 ## What comes out
 
 **The course** (`.glb`, metres, Y up, the game's own world coordinates - the
-frame of the telemetry, so a lap lies on it without a transform): one part per
-kind of surface, by the models' materials: `ground:road`, `ground:kerbs`,
-`ground:terrain`, `ground:sand`, `structure:barriers`, with `--scenery` also
-`scenery:objects`. Collision, shadow and camera models are left out.
+frame of the telemetry, so a lap lies on it without a transform): each model
+where the track's scenes place it, one part per kind of surface by the
+models' materials and names: `ground:road`, `ground:kerbs`, `ground:terrain`,
+`ground:sand`, `structure:barriers`, with `--scenery` also `scenery:objects`
+(and `scenery:trees` with `--trees`); the ideal line (`line:racing`), the pit
+lane (`line:pit`) and the timing gates (`marker:start-finish`,
+`marker:sector N`) drawn on the ground. Collision, shadow and camera models and
+other layouts' barriers are left out; barriers and buildings come from their
+next level of detail.
 
 **The course's card** (`.course.json`, `heat3d-acevo-track`): the track and
-layout, the name, length and origin (the game or a mod's package), and the
+layout, the name, length (the centre line's), place (latitude, longitude) and
+origin (the game or a mod's package); the lines `racingLine`, `centreLine`,
+`limitsLeft`, `limitsRight` and `pitLane` (x, y, z and distance per point);
+`grid`, `pits` and `hotlapStart` positions; `timing`, the gates (left and
+right end, distance along the centre line, the finish first); and the
 triangles per part.
 
 **The car file** (`.h3dcars`, version 2, as 3DHeat Assetto Corsa writes it):
 per car its folder name (the id the telemetry names it by), make, model, year,
 length, height, its four wheels and up to four levels of detail, each the body
-and the wheels apart with their materials. Cockpit, driver, collision and
-shadow models are left out.
+and the wheels apart with their materials: the car's exterior model, its rims
+and tyres at its wheel bones. Interior, driver, belts, nets, collision and
+shadow models and optional parts are left out.
 
 ## Where the game keeps its content
 
@@ -133,7 +144,8 @@ its files one after another and a file table at its end; the table and most
 files are masked with a short repeating value, which the tool reads off the
 table's own unused space - from the package alone. Models (`.mesh`) are
 Protocol Buffers messages with their levels of detail, vertex streams,
-material ranges and a bone tree. Details: [Formats](https://holdi601.github.io/3DHeat-Ext-ACEvo/formats.html).
+material ranges and a bone tree; scenes (`.scene`) place the models, splines,
+start positions and timing gates of a track. Details: [Formats](https://holdi601.github.io/3DHeat-Ext-ACEvo/formats.html).
 
 ## Terms
 
@@ -154,8 +166,8 @@ python -m pip install -e .[test]
 python -m pytest
 ```
 
-On made-up data only: packages, models and cards built the way the game lays
-them out.
+On made-up data only: packages, models, scenes and car data built the way the
+game lays them out.
 
 ## Licence
 
