@@ -172,6 +172,11 @@ def content_files() -> dict[str, bytes]:
         f"{CAR}/meshes/test_gt_rim_blur_rf.mesh": centred("EXT_RIM_BLUR", (0.12, 0.25, 0.25)),
         f"{CAR}/skins/rim_test_9jx18.rimmesh": rimmesh(),
         f"{CAR}/data/cardata.car": cardata("Testa GT 2024", 1300.0),
+        # A car that takes its rims from the first one's folder, by a compatible-rim file its actor names.
+        f"{CAR}/skins/rim_test.compatiblerim": f_str(1, win(f"{CAR}/skins/rim_test_9jx18.rimmesh")),
+        f"{CAR}r/meshes/test_gtr_exterior.mesh": car_mesh(),
+        f"{CAR}r/ks_testa_gtr.actor": f_str(2, win(f"{CAR}/skins/rim_test.compatiblerim")) + f_str(3, "xy"),
+        f"{CAR}r/data/cardata.car": cardata("Testa GTR", 1250.0),
         f"{TYRE}.tyremesh": b"\x08\x01",
         f"{TYRE}.mesh": centred("TYRE_RUBBER", (0.13, 0.33, 0.33)),
         "content/cars/common_phsx/data/x.car": cardata("not a car", 1.0),

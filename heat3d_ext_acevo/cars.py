@@ -430,6 +430,31 @@ def _norm_path(p: str) -> str:
     return p.replace("\\", "/").lower()
 
 
+REF = re.compile(rb"content[/\\][\x21-\x7e]+?\.(?:rimmesh|compatiblerim)")
+
+
+def rim_sets(game: Game, car: Car) -> list[str]:
+    """The car's rim sets (`.rimmesh`): its own, then those its `.compatiblerim` files name - a car may take its
+    rims from another car's folder; the car's `.actor` and `.cardesign` files name those."""
+    own = sorted(_norm_path(f) for f in car.item.under(".rimmesh"))
+    compatible = sorted(_norm_path(f) for f in car.item.under(".compatiblerim"))
+    for f in car.item.files:
+        if f.lower().endswith((".actor", ".cardesign")):
+            try:
+                raw = game.read(f)
+            except KeyError:
+                continue
+            compatible += [_norm_path(m.decode()) for m in REF.findall(raw) if m.lower().endswith(b".compatiblerim")]
+    out = list(own)
+    for c in dict.fromkeys(compatible):
+        try:
+            raw = game.read(c)
+        except KeyError:
+            continue
+        out += [_norm_path(m.decode()) for m in REF.findall(raw) if m.lower().endswith(b".rimmesh")]
+    return [f for f in dict.fromkeys(out) if f in game.content]
+
+
 def wheel_parts(game: Game, car: Car) -> tuple[list[str | None], list[str | None]]:
     """The rim model and the tyre model of each wheel (LF, RF, LR, RR), as the car's `skins/*.rimmesh` name them:
     each names a left and a right rim (5, 6; 7 and 8 their blurred copies) and the tyre (9, a `.tyremesh` with
@@ -438,7 +463,7 @@ def wheel_parts(game: Game, car: Car) -> tuple[list[str | None], list[str | None
     rims: list[str | None] = [None] * 4
     tyres: list[str | None] = [None] * 4
     sets = []
-    for f in sorted(car.item.under(".rimmesh")):
+    for f in rim_sets(game, car):
         try:
             m = Message.parse(game.read(f))
         except (KeyError, Malformed):

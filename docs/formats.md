@@ -83,7 +83,8 @@ is its transforms from the track's main scene down to it, applied in turn
   cars. `meshes/<name>_exterior.mesh` is the car's outside, with bones for
   its body, hubs, wheels and discs; the rims are models of their own placed at
   the wheel bones, and the tyres shared models named by the car's
-  `skins/*.rimmesh` (5 and 6 the left and right rim, 9 the tyre).
+  `skins/*.rimmesh` (5 and 6 the left and right rim, 9 the tyre) - its own, or
+  another car's named by a `.compatiblerim` file its `.actor` names.
   `data/cardata.car` gives the car's name and mass (1 { 1 mass, 2 name }), and
   the game's English names (`uiresources/localization/en.cars.release.loc`)
   its make (`brand_<id>=<name>`).

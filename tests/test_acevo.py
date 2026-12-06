@@ -108,7 +108,7 @@ def test_scene_transforms_and_payloads():
 def test_game_lists_cars_and_tracks_with_mods(tmp_path):
     install = make_install(tmp_path)
     g = Game(install)
-    assert list(g.cars) == ["ks_testa_gt"]  # common_assets and common_phsx are no cars
+    assert list(g.cars) == ["ks_testa_gt", "ks_testa_gtr"]  # common_assets and common_phsx are no cars
     assert list(g.tracks) == ["mod_oval", "test_ring"]
     assert g.origin("content/tracks/mod_oval/models/road.mesh") == "mod:mod_oval"
     assert g.origin("content/tracks/test_ring/meshes/road.mesh") == "game"
@@ -120,7 +120,9 @@ def test_cars_file_has_the_car_at_true_size(tmp_path):
     assert cli.main(["cars", "--install", str(install), "-o", str(out)]) == 0
     header, blobs = cars.read_pack(out)
     assert header["format"] == "heat3d-cars" and header["version"] == 2 and header["game"] == "assetto-corsa-evo"
-    (c,) = header["cars"]
+    c, other = header["cars"]
+    # The second car's rims come from the first car's folder: its wheels are as big.
+    assert other["key"] == "ks_testa_gtr" and other["wheels"][0][3] == pytest.approx(0.33, abs=0.01)
     assert c["key"] == "ks_testa_gt" and c["make"] == "Testa" and c["model"] == "GT 2024" and c["year"] == 2024
     assert c["length"] == pytest.approx(4.4, abs=0.01) and c["height"] == pytest.approx(1.2, abs=0.01)
     assert len(c["lods"]) == 2
@@ -211,7 +213,8 @@ def test_catalogue(tmp_path, capsys):
     out = tmp_path / "cat.json"
     assert cli.main(["catalogue", "--install", str(install), "-o", str(out)]) == 0
     doc = json.loads(out.read_text(encoding="utf-8"))
-    (car,) = doc["cars"]
+    car, other = doc["cars"]
+    assert other["name"] == "Testa GTR" and other["weightKg"] == 1250
     assert car["name"] == "Testa GT 2024" and car["brand"] == "Testa" and car["weightKg"] == 1300 and car["year"] == 2024
     assert {t["id"] for t in doc["tracks"]} == {"mod_oval", "test_ring"}
     mod = next(t for t in doc["tracks"] if t["id"] == "mod_oval")
@@ -224,9 +227,9 @@ def test_files_games_and_convert(tmp_path, capsys):
     install = make_install(tmp_path)
     assert cli.main(["files", "data/cardata", "--install", str(install), "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
-    assert [r["path"] for r in rows] == ["content/cars/ks_testa_gt/data/cardata.car"]
+    assert [r["path"] for r in rows] == ["content/cars/ks_testa_gt/data/cardata.car", "content/cars/ks_testa_gtr/data/cardata.car"]
     assert cli.main(["games", "--install", str(install), "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)
-    assert doc["cars"] == 1 and doc["tracks"] == 2 and len(doc["mods"]) == 1
+    assert doc["cars"] == 2 and doc["tracks"] == 2 and len(doc["mods"]) == 1
     assert cli.main(["convert", "x.replay"]) == 2
     assert cli.main(["tracks", "--install", str(tmp_path / "nothing")]) == 2
