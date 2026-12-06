@@ -1,0 +1,85 @@
+{
+  "format": "3dheat-plugin",
+  "version": 1,
+  "id": "acevo",
+  "name": "Assetto Corsa EVO",
+  "kind": "game",
+  "what": "Track layouts as courses, every car's shape and the catalogue; your laps come from the game's telemetry",
+  "games": [
+    {
+      "id": "assetto-corsa-evo",
+      "name": "Assetto Corsa EVO"
+    }
+  ],
+  "platforms": [
+    "windows-x64",
+    "linux-x64"
+  ],
+  "icon": "icon-64.png",
+  "programs": [
+    {
+      "id": "heat3d-acevo",
+      "repo": "Holdi601/3DHeat-Ext-ACEvo",
+      "verbs": {
+        "check": [
+          "--check",
+          "--json"
+        ],
+        "status": [
+          "status",
+          "--json"
+        ],
+        "extract": [
+          "extract",
+          "{maps}",
+          "--progress-json"
+        ],
+        "catalog": [
+          "extract",
+          "content:catalog",
+          "--progress-json"
+        ],
+        "cars": [
+          "extract",
+          "content:cars",
+          "--progress-json"
+        ]
+      }
+    }
+  ],
+  "companions": [
+    "heat3d-gamecapture"
+  ],
+  "capabilities": {
+    "maps": {
+      "program": "heat3d-acevo"
+    },
+    "catalogue": {
+      "program": "heat3d-acevo",
+      "verb": "catalog"
+    }
+  },
+  "newContent": {
+    "verb": "status",
+    "everyHours": 6,
+    "whileGameClosed": true,
+    "autoExtract": [
+      "new"
+    ]
+  },
+  "requirements": [
+    {
+      "id": "game",
+      "label": "The game installed on this computer",
+      "auto": false
+    }
+  ],
+  "detect": {
+    "steam": [
+      "Assetto Corsa EVO"
+    ],
+    "processes": [
+      "AssettoCorsaEVO.exe"
+    ]
+  }
+}

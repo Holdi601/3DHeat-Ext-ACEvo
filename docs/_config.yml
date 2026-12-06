@@ -1,0 +1,20 @@
+title: 3DHeat Assetto Corsa EVO
+description: Assetto Corsa EVO tracks and cars from your own install, for the 3DHeat viewer.
+remote_theme: just-the-docs/just-the-docs@v0.10.0
+plugins:
+  - jekyll-remote-theme
+search_enabled: true
+heading_anchors: true
+aux_links:
+  "GitHub": "https://github.com/Holdi601/3DHeat-Ext-ACEvo"
+  "3DHeat": "https://holdi601.github.io/3DHeat/"
+exclude:
+  - "*.py"
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: "default"
+# the tool's icon: the 3DHeat cube with its game's text badge
+logo: "/assets/tool-64.png"
+favicon_ico: "/assets/favicon.ico"
