@@ -1,45 +1,70 @@
 """
-Assetto Corsa EVO materials (`.material`) and the colour a surface is drawn in.
+Assetto Corsa EVO materials (`.material`): which textures a surface is drawn
+with, how they lie on it, and the colour it is drawn in from afar.
 
 A material is one protobuf message, read without a schema:
 
     Material   1 the shader ("UberMaterial", "DynamicTrack", "Fence", ...)
                4 Param, repeated:   1 name   2 Value
                5 Slot, repeated:    1 name ("txDiffuse", "Base_BaseColorMap", ...)   2 { 2 texture path }
-    Value      1 a float, or 4 { 1 r  2 g  3 b  4 a } a colour
+    Value      1 a float, or 2 { 1 u  2 v } a pair, or 4 { 1 r  2 g  3 b  4 a } a colour
 
-A texture is two files: `<name>.texture`, a small header (1 width, 2 height,
-3 mip levels, 4 format), and `<name>.texturemips`, the block-compressed pixels
-in the GPU's 64 KiB tiled layout. The tiles' order inside the image is not
-read here, so the pixels are not laid out as a picture; but a texture's
-average colour does not depend on where each block lies. So every block is
-decoded as it comes (BC1 for format 13, BC7 for 34), the empty padding blocks
-skipped, and the mean taken: the colour the material is drawn in.
+A material keeps every parameter and slot it was ever given; the switches
+say which are used. The layered shaders (`Uber*`, `DynamicTrack*`, `Fence`,
+...) draw their base layer from the `Base_` slots (`Base_BaseColorMap`,
+`Base_NormalMap`, `Base_RoughnessMap`, `Base_MetalnessMap`,
+`Base_AmbientOcclusionMap`, `Base_OpacityMap`) when `Base_Has...Map` is on;
+the plain ones (`Subsurface`, `Grass`, `CrossImpostor`, `TerrainNew`, ...)
+from `txDiffuse`/`BaseColorMap`, `NormalMap`, `RoughnessMap`, ... with
+`Has...Map`. The base layer's texture coordinates are the mesh's set
+`Base_UVchannel` (0 when not given), times `Base_UVscale` (u, v), plus
+`Base_UVpan`. The red/green/blue detail layers a splat map blends over the
+base are not drawn here (the base layer alone).
 
-The colour of a material is that average where it has a base-colour texture
-(`Base_BaseColorMap`, else `txDiffuse`; the neutral grey `albedo2` the game
-puts in unused slots does not count), else its `ksBaseColor`; a material none
-of this can be read for gets the part's own colour.
+`blendMode` 0 draws a surface solid, 1 blended (glass, plexi; a fence or a
+painted line of this mode is cut out at half its alpha instead), 2 and 4 cut
+out by its alpha (foliage, nets, decals; `a2cCutoff` the threshold when
+set); `cullMode` 2 draws both sides. The game's neutral grey `albedo2` and the
+editor's default maps (`editor/textures/default_material/...`) stand in for
+"no texture" and do not count.
+
+Textures are read by textures.py. The colour of a material is its base-colour
+texture's average, else its `ksBaseColor`; a material none of this can be
+read for gets the part's own colour.
 """
 
 from __future__ import annotations
 
-import io
-import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import textures
 from .protobuf import Malformed, Message
 
-#: The texture formats whose blocks are decoded: format -> (DXGI format, bytes per 4x4 block).
-FORMATS = {13: (71, 8), 34: (98, 16)}
-#: The slots that hold a material's base colour, the first found wins.
-BASE_SLOTS = ("Base_BaseColorMap", "BaseColorMap", "txDiffuse", "ksBaseColorMap", "Red_BaseColorMap")
 #: The neutral grey texture the game puts in slots a material does not use.
 PLACEHOLDER = "albedo2.texture"
-#: At most this many blocks are decoded for one texture's average (evenly spread).
-SAMPLE_BLOCKS = 16384
+#: The editor's default maps: no texture of the material's own.
+DEFAULTS = "editor/textures/default_material/"
+#: Shaders that read the plain (unprefixed) slots first.
+PLAIN = ("subsurface", "grass", "crossimpostor", "impostor", "terrainnew", "defaultmaterial", "particle", "glass",
+         "vehicleglass", "trafficvehicleglass", "defaulttranslucent", "interiormapping")
+GLASS_SHADERS = ("glass", "vehicleglass", "trafficvehicleglass", "defaulttranslucent")
+GLASS_WORDS = ("glass", "plexi", "window", "windscreen", "windshield", "vetro", "screen_transp", "transparent")
+#: Shaders the game cuts out by their alpha whatever their blend mode says.
+CUTOUT_SHADERS = ("fence", "grass", "crossimpostor", "impostor")
+
+SLOTS = {
+    "base": (("Base_BaseColorMap", "Base_HasBaseColorMap"), ("BaseColorMap", "HasBaseColorMap"),
+             ("txDiffuse", "HasBaseColorMap"), ("ksBaseColorMap", "ksHasBaseColorMap")),
+    "opacity": (("Base_OpacityMap", "Base_HasOpacityMap"), ("OpacityMap", "HasOpacityMap")),
+    "normal": (("Base_NormalMap", "Base_HasNormalMap"), ("NormalMap", "HasNormalMap"), ("txNormal", "ksHasNormalMap")),
+    "roughness": (("Base_RoughnessMap", "Base_HasRoughnessMap"), ("RoughnessMap", "HasRoughnessMap"),
+                  ("txRoughness", "ksHasRoughnessMap")),
+    "metal": (("Base_MetalnessMap", "Base_HasMetalnessMap"), ("MetalnessMap", "HasMetalnessMap"), ("txMetalness", "")),
+    "ao": (("Base_AmbientOcclusionMap", "Base_HasAmbientOcclusionMap"), ("AmbientOcclusionMap", "HasAmbientOcclusionMap"),
+           ("txAO", "")),
+}
 
 
 @dataclass
@@ -47,19 +72,41 @@ class Material:
     shader: str
     colour: tuple[float, float, float, float] | None  # RGBA as seen (sRGB-encoded), None when nothing could be read
     texture: str | None  # the base-colour texture's path, if any
-    see_through: bool = False  # alpha-tested or blended (fences, glass)
+    see_through: bool = False  # drawn half see-through without its texture (nets, fences, glass)
+    alpha: str = "OPAQUE"  # OPAQUE | MASK | BLEND
+    cutoff: float = 0.5
+    double_sided: bool = False
+    glass: bool = False
+    uv_set: int = 0  # the mesh's texture-coordinate set the base layer uses
+    uv_scale: tuple[float, float] = (1.0, 1.0)
+    uv_offset: tuple[float, float] = (0.0, 0.0)
+    maps: dict[str, str] = field(default_factory=dict)  # opacity / normal / roughness / metal / ao -> texture path
+    roughness: float | None = None
+    metallic: float | None = None
+    params: dict = field(default_factory=dict, repr=False)  # as parse() gives them
+    slots: dict = field(default_factory=dict, repr=False)
+
+    @property
+    def vehicle(self) -> bool:
+        """A car's shader (`UberVehicleMaterial`, `VehicleGlass`, ...)."""
+        return self.shader.lower().startswith(("ubervehicle", "vehicle"))
+
+
+def colour_param(params: dict, name: str) -> tuple[float, float, float] | None:
+    """A colour parameter (linear, as the renderer works in), zeros the file left out filled in; None if not given."""
+    v = params.get(name)
+    if not isinstance(v, list) or len(v) == 2:
+        return None
+    v = (list(v) + [0.0, 0.0, 0.0])[:3]
+    return (float(v[0]), float(v[1]), float(v[2]))
 
 
 def _floats(m: Message) -> list[float]:
-    out = []
-    for k in (1, 2, 3, 4):
-        if m.has(k):
-            out.append(m.float(k))
-    return out
+    return [m.float(k) for k in (1, 2, 3, 4) if m.has(k)]
 
 
 def parse(raw: bytes) -> tuple[str, dict[str, object], dict[str, str]]:
-    """(shader, params by name: float or [r, g, b, a], slots by name: texture path)."""
+    """(shader, params by name: float, [u, v] or [r, g, b, a], slots by name: texture path)."""
     m = Message.parse(raw)
     params: dict[str, object] = {}
     for p in m.msgs(4):
@@ -68,8 +115,11 @@ def parse(raw: bytes) -> tuple[str, dict[str, object], dict[str, str]]:
         if not name or v is None:
             continue
         colour = v.msg(4)
+        pair = v.msg(2)
         if colour is not None:
             params[name] = _floats(colour)
+        elif pair is not None:
+            params[name] = [pair.float(1), pair.float(2)]
         elif v.has(1):
             params[name] = v.float(1)
     slots: dict[str, str] = {}
@@ -82,54 +132,82 @@ def parse(raw: bytes) -> tuple[str, dict[str, object], dict[str, str]]:
     return m.str(1), params, slots
 
 
-def _dds(width: int, height: int, dxgi: int, payload: bytes) -> bytes:
-    head = bytearray(128)
-    head[:4] = b"DDS "
-    struct.pack_into("<IIIII", head, 4, 124, 0x1007, height, width, 0)
-    struct.pack_into("<II", head, 76, 32, 4)
-    head[84:88] = b"DX10"
-    return bytes(head) + struct.pack("<IIIII", dxgi, 3, 0, 1, 0) + payload
-
-
 def linear_to_srgb(c):
     c = np.clip(np.asarray(c, dtype=np.float64), 0.0, 1.0)
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
 
 
-def texture_average(header: bytes, pixels: bytes) -> tuple[float, float, float, float] | None:
-    """The average colour of a texture (sRGB 0-1 and alpha), from all its blocks in any order; None if unreadable."""
-    from PIL import Image
+def real(path: str | None) -> bool:
+    low = (path or "").lower()
+    return bool(low) and not low.endswith(PLACEHOLDER) and DEFAULTS not in low
 
+
+def slot(kind: str, shader: str, params: dict, slots: dict) -> str | None:
+    """The texture a material reads for `kind`: the first used slot (its switch on, or no switch) with a real map."""
+    order = list(SLOTS[kind])
+    if shader.lower() in PLAIN:
+        order = order[1:] + order[:1]
+    for name, switch in order:
+        path = slots.get(name)
+        if not real(path):
+            continue
+        on = params.get(switch, 1.0) if switch else 1.0
+        if isinstance(on, float) and on == 0.0:
+            continue
+        return path
+    return None
+
+
+def texture_average(header: bytes, pixels: bytes) -> tuple[float, float, float, float] | None:
+    """The average colour of a texture (sRGB 0-1 and alpha) from a small level; None if unreadable."""
     try:
-        fmt = Message.parse(header).int(4)
-    except Malformed:
+        rgba = textures.decode(header, pixels, 64).reshape(-1, 4).astype(np.float64) / 255.0
+    except (textures.Unreadable, ValueError):
         return None
-    if fmt not in FORMATS:
-        return None
-    dxgi, size = FORMATS[fmt]
-    n = len(pixels) // size
-    if n < 1:
-        return None
-    blocks = np.frombuffer(pixels, dtype=np.uint8, count=n * size).reshape(n, size)
-    blocks = blocks[blocks.any(axis=1)]  # the tiles' padding is all zero
-    if not len(blocks):
-        return None
-    if len(blocks) > SAMPLE_BLOCKS:
-        blocks = blocks[np.linspace(0, len(blocks) - 1, SAMPLE_BLOCKS).astype(np.int64)]
-    wide = 64
-    rows = -(-len(blocks) // wide)
-    grid = np.zeros((rows * wide, size), np.uint8)
-    grid[: len(blocks)] = blocks
-    try:
-        with Image.open(io.BytesIO(_dds(wide * 4, rows * 4, dxgi, grid.tobytes()))) as im:
-            rgba = np.asarray(im.convert("RGBA"), dtype=np.float64)
-    except Exception:  # noqa: BLE001 - a decoder failure means "not readable"
-        return None
-    rgba = rgba[: (len(blocks) // wide) * 4] if len(blocks) >= wide else rgba[:4, : len(blocks) * 4]
-    flat = rgba.reshape(-1, 4) / 255.0
-    solid = flat[:, 3] >= 0.5
-    rgb = flat[solid, :3] if solid.any() else flat[:, :3]
-    return (*(float(v) for v in rgb.mean(axis=0)), float(flat[:, 3].mean()))
+    solid = rgba[:, 3] >= 0.5
+    rgb = rgba[solid, :3] if solid.any() else rgba[:, :3]
+    return (*(float(v) for v in rgb.mean(axis=0)), float(rgba[:, 3].mean()))
+
+
+def _pair(v, default: float) -> tuple[float, float]:
+    if not isinstance(v, list) or len(v) < 2:
+        return (default, default)
+    # A pair left at zero is one never set (the file leaves zeros out): the default.
+    return tuple(float(x) if x != 0.0 or default == 0.0 else default for x in v[:2])  # type: ignore[return-value]
+
+
+def describe(shader: str, params: dict, slots: dict, name: str = "") -> Material:
+    """Everything but the colour: textures, alpha, sides, texture coordinates."""
+    low = shader.lower()
+    base = slot("base", shader, params, slots)
+    maps = {k: p for k in ("opacity", "normal", "roughness", "metal", "ao") if (p := slot(k, shader, params, slots))}
+    blend = params.get("blendMode")
+    blend = int(blend) if isinstance(blend, float) else 0
+    glass = low in GLASS_SHADERS or (blend == 1 and any(w in name.lower() for w in GLASS_WORDS))
+    if glass:
+        alpha = "BLEND"
+    elif blend in (1, 2, 4) or low in CUTOUT_SHADERS or (low in ("subsurface",) and "opacity" in maps):
+        alpha = "MASK"
+    else:
+        alpha = "OPAQUE"
+    cut = params.get("a2cCutoff")
+    cutoff = float(cut) if isinstance(cut, float) and 0.05 <= cut <= 0.95 else 0.5
+    prefix = "" if low in PLAIN else "Base_"
+    channel = params.get(prefix + "UVchannel", params.get("UVchannel"))
+    uv_set = int(channel) if isinstance(channel, float) and 0 <= channel <= 3 else 0
+    rough = params.get("Base_Roughness", params.get("Roughness"))
+    metal = params.get("Base_Metalness", params.get("ksMetalness"))
+    # Without its texture a surface can only be half see-through where its holes matter most: nets, fences, glass.
+    see = glass or low in ("fence", "glass") or bool(params.get("HasOpacityMap"))
+    return Material(
+        shader, None, base, see, alpha, cutoff,
+        double_sided=params.get("cullMode") == 2.0 or alpha != "OPAQUE", glass=glass, uv_set=uv_set,
+        uv_scale=_pair(params.get(prefix + "UVscale"), 1.0), uv_offset=_pair(params.get(prefix + "UVpan"), 0.0),
+        maps=maps,
+        roughness=float(np.clip(rough, 0.0, 1.0)) if isinstance(rough, float) else None,
+        metallic=float(np.clip(metal, 0.0, 1.0)) if isinstance(metal, float) else None,
+        params=params, slots=slots,
+    )
 
 
 class Library:
@@ -160,16 +238,19 @@ class Library:
             shader, params, slots = parse(self.read(path.replace("\\", "/")))
         except (KeyError, OSError, Malformed):
             return Material("", None, None)
-        see = bool(params.get("HasOpacityMap")) or shader.lower() in ("fence", "glass") or (
-            isinstance(params.get("blendMode"), float) and params["blendMode"] not in (0.0,) and shader.lower() == "fence")
-        texture = next((slots[s] for s in BASE_SLOTS if s in slots and not slots[s].lower().endswith(PLACEHOLDER)), None)
-        if texture is not None and params.get("ksHasBaseColorMap", 1.0) != 0.0:
-            avg = self.texture(texture)
+        stem = path.replace("\\", "/").rsplit("/", 1)[-1]
+        out = describe(shader, params, slots, stem)
+        if out.texture is not None:
+            avg = self.texture(out.texture)
             if avg is not None:
-                return Material(shader, (avg[0], avg[1], avg[2], 1.0), texture, see)
-        base = params.get("ksBaseColor")
-        if isinstance(base, list) and len(base) >= 3:
-            # A shader parameter, linear as the renderer works in; written as it is seen.
-            rgb = linear_to_srgb(base[:3])
-            return Material(shader, (float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0), texture, see)
-        return Material(shader, None, texture, see)
+                out.colour = (avg[0], avg[1], avg[2], 1.0)
+                return out
+        # A shader parameter, linear as the renderer works in; written as it is seen. A car's materials give
+        # their colour as the base layer's (`Base_Basecolor`), the rest as `ksBaseColor`.
+        base = colour_param(params, "Base_Basecolor") if out.vehicle else None
+        if base is None:
+            base = colour_param(params, "ksBaseColor")
+        if base is not None:
+            rgb = linear_to_srgb(base)
+            out.colour = (float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
+        return out

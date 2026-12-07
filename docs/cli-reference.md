@@ -58,6 +58,7 @@ options:
 ```text
 usage: heat3d-acevo-maps course [-h] [-o OUT] [--install INSTALL] [--no-mods]
                                 [--no-scenery] [--no-trees] [--no-colours]
+                                [--no-textures] [--no-maps]
                                 [--detail-budget DETAIL_BUDGET]
                                 target
 
@@ -76,6 +77,9 @@ options:
   --no-trees            no trees and bushes
   --no-colours          one plain colour per kind of surface, not each
                         material's own
+  --no-textures         each surface in its material's colour only, no images
+  --no-maps             base-colour images only, no normal or roughness/metal
+                        maps
   --detail-budget DETAIL_BUDGET
                         a ceiling on the scenery's triangles (default
                         4,000,000)
@@ -85,13 +89,14 @@ options:
 
 ```text
 usage: heat3d-acevo-maps cars [-h] [-o OUT] [--only [ONLY ...]]
-                              [--install INSTALL] [--no-mods]
+                              [--no-textures] [--install INSTALL] [--no-mods]
 
 options:
   -h, --help         show this help message and exit
   -o, --out OUT      the .h3dcars file (default: $HEAT3D_LEVELS/assetto-corsa-
                      evo/assetto-corsa-evo.h3dcars)
   --only [ONLY ...]  only these car ids
+  --no-textures      each part in its colour only (a version 2 car file)
   --install INSTALL  the game's folder, when it is in no Steam library
   --no-mods          the game's own package only, no mod packages
 ```

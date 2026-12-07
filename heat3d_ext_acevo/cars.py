@@ -28,6 +28,7 @@ the shapes are the game's, and the file is never shared.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import re
 import struct
@@ -36,12 +37,14 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, mesh
+from . import __version__, materials, mesh, textures
 from .content import Game, Item, pick, strings_of
 from .protobuf import Malformed, Message
 
-MAGIC = b"H3DCARS2"
-FORMAT_VERSION = 2
+MAGIC = b"H3DCARS3"
+#: 3: version 2 and the cars' textures (texture coordinates per piece, images after the cars' data).
+FORMAT_VERSION = 3
+MAGIC_V2 = b"H3DCARS2"
 GAME = "assetto-corsa-evo"
 WHEELS = ("wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr")
 MAX_PIECE = 65_000
@@ -189,6 +192,7 @@ def all_cars(game: Game) -> list[Car]:
 
 KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("tyre", ("tyre", "tire")),
+    ("decal", ("decal", "logo", "sticker", "number_plate", "numberplate", "sponsor")),
     ("glass", ("glass", "window", "windscreen", "windshield", "visor", "lexan")),
     ("taillight", ("taillight", "tail_light", "brakelight", "brake_light", "rearlight", "rear_light", "light_r", "stoplight")),
     ("light", ("headlight", "head_light", "lamp", "light", "led", "indicator", "blinker")),
@@ -201,7 +205,7 @@ KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 DEFAULT_COLOUR = {
     "paint": (0.8, 0.8, 0.8), "glass": (0.08, 0.09, 0.11), "light": (0.95, 0.93, 0.85), "taillight": (0.55, 0.05, 0.05),
     "tyre": (0.12, 0.12, 0.13), "rim": (0.7, 0.71, 0.74), "chrome": (0.78, 0.79, 0.82), "trim": (0.1, 0.1, 0.11),
-    "interior": (0.2, 0.2, 0.21), "other": (0.5, 0.5, 0.52),
+    "interior": (0.2, 0.2, 0.21), "other": (0.5, 0.5, 0.52), "decal": (0.8, 0.8, 0.8),
 }
 
 
@@ -227,6 +231,7 @@ class Piece:
     normals: np.ndarray | None
     faces: np.ndarray
     groups: list[tuple[int, int]]
+    uvs: list[np.ndarray | None] = field(default_factory=list)  # texture-coordinate sets 0 and 1, (n, 2) each
 
 
 @dataclass
@@ -256,6 +261,8 @@ class Shape:
     lights: list[list[float]]
     height: float
     length: float
+    paths: list[str] = field(default_factory=list)  # each material's file, as `materials`
+    images: list[int] = field(default_factory=list)  # the car's images: indices into the file's images
 
 
 def bone_world(bones: list[mesh.Bone]) -> dict[str, np.ndarray]:
@@ -287,7 +294,8 @@ class Model:
     place: np.ndarray | None = None  # where it sits on the car (4x4, row vectors): a rim or tyre at its wheel bone
 
 
-def pieces(pos: np.ndarray, nrm: np.ndarray | None, tri: np.ndarray, mat: np.ndarray) -> list[Piece]:
+def pieces(pos: np.ndarray, nrm: np.ndarray | None, tri: np.ndarray, mat: np.ndarray,
+           uvs: list[np.ndarray | None] | None = None) -> list[Piece]:
     order = np.argsort(mat, kind="stable")
     tri, mat = tri[order], mat[order]
     out: list[Piece] = []
@@ -308,13 +316,14 @@ def pieces(pos: np.ndarray, nrm: np.ndarray | None, tri: np.ndarray, mat: np.nda
         cuts = np.flatnonzero(np.diff(m)) + 1
         runs = np.split(m, cuts)
         out.append(Piece(pos[used], None if nrm is None else nrm[used], local.reshape(-1, 3).astype(np.uint32),
-                         [(int(r[0]), len(r)) for r in runs]))
+                         [(int(r[0]), len(r)) for r in runs], [None if u is None else u[used] for u in (uvs or [])]))
         start = end
     return out
 
 
-def _split(models: list[Model], level: int) -> dict[int | None, list[tuple[np.ndarray, np.ndarray | None, np.ndarray, list[str]]]]:
-    """Level `level` of every model (its nearest if it has fewer), as (positions, normals, faces, face materials) per wheel (None = body)."""
+def _split(models: list[Model], level: int) -> dict[int | None, list[tuple]]:
+    """Level `level` of every model (its nearest if it has fewer), as (positions, normals, faces, face materials
+    as (name, file), texture-coordinate sets 0 and 1) per wheel (None = body)."""
     out: dict[int | None, list] = {}
     for md in models:
         lod = md.mesh.lods[min(level, len(md.mesh.lods) - 1)]
@@ -326,10 +335,12 @@ def _split(models: list[Model], level: int) -> dict[int | None, list[tuple[np.nd
             positions = positions @ md.place[:3, :3] + md.place[3, :3]
             normals = None if normals is None else normals.astype(np.float64) @ md.place[:3, :3]
         fmat = lod.material_of_faces()
-        names = [r.material or "default" for r in lod.ranges] or ["default"]
+        names = [(r.material or "default", r.path.replace("\\", "/")) for r in lod.ranges] or [("default", "")]
         mat_names = [names[k] if k >= 0 else names[0] for k in fmat]
+        sets = (lod.uv_sets or [lod.uv]) + [None, None]
+        uvs = [sets[0], sets[1]]
         if md.corner is not None:
-            out.setdefault(md.corner, []).append((positions, normals, lod.indices, mat_names))
+            out.setdefault(md.corner, []).append((positions, normals, lod.indices, mat_names, uvs))
             continue
         vcorner = np.full(len(lod.positions), -1, dtype=np.int32)
         if lod.bone_of is not None and lod.bones:
@@ -341,7 +352,7 @@ def _split(models: list[Model], level: int) -> dict[int | None, list[tuple[np.nd
             sel = fc == c
             key = None if c < 0 else int(c)
             out.setdefault(key, []).append((positions, normals, lod.indices[sel],
-                                            [m for m, s in zip(mat_names, sel) if s]))
+                                            [m for m, s in zip(mat_names, sel) if s], uvs))
     return out
 
 
@@ -354,7 +365,7 @@ def shape(models: list[Model], *, max_levels: int = 4) -> Shape | None:
         return None
     centres, radii = [], []
     for k in range(4):
-        pts = np.concatenate([p[np.unique(f)] for p, _, f, _ in finest[k]])
+        pts = np.concatenate([p[np.unique(f)] for p, _, f, _, _ in finest[k]])
         lo, hi = pts.min(axis=0), pts.max(axis=0)
         centres.append((lo + hi) / 2)
         radii.append(float((hi[1] - lo[1]) / 2))
@@ -381,8 +392,9 @@ def shape(models: list[Model], *, max_levels: int = 4) -> Shape | None:
         return np.c_[n @ right, n[:, 1], n @ forward]
 
     levels = max(len(m.mesh.lods) for m in models)
-    materials: dict[str, int] = {}
+    materials: dict[tuple[str, str], int] = {}
     entries: list[dict] = []
+    paths: list[str] = []
     lods: list[Lod] = []
     for level in range(min(levels, max_levels)):
         groups = finest if level == 0 else _split(models, level)
@@ -391,21 +403,25 @@ def shape(models: list[Model], *, max_levels: int = 4) -> Shape | None:
             items = groups.get(wheel, [])
             if not items:
                 continue
-            pos, nrm, tri, mat, base = [], [], [], [], 0
-            for p, n, f, names in items:
+            pos, nrm, tri, mat, uv0, uv1, base = [], [], [], [], [], [], 0
+            for p, n, f, names, uvs in items:
                 used, inv = np.unique(f, return_inverse=True)
                 pos.append(local(p[used]))
                 nrm.append(turn(n[used].astype(np.float64)) if n is not None else np.zeros((len(used), 3)))
                 tri.append(inv.reshape(-1, 3) + base)
+                for dst, u in ((uv0, uvs[0]), (uv1, uvs[1])):
+                    dst.append(u[used].astype(np.float32) if u is not None else np.zeros((len(used), 2), np.float32))
                 for nm in names:
                     if nm not in materials:
                         materials[nm] = len(materials)
-                        entries.append(material_entry(nm))
+                        entries.append(material_entry(nm[0]))
+                        paths.append(nm[1])
                 mat.append(np.array([materials[nm] for nm in names], dtype=np.int32))
                 base += len(used)
             pivot = [0.0, 0.0, 0.0] if wheel is None else [round(float(v), 4) for v in local(centres[wheel:wheel + 1])[0]]
             parts.append(Part("body" if wheel is None else WHEELS[wheel], "body" if wheel is None else "wheel", pivot,
-                              pieces(np.concatenate(pos), np.concatenate(nrm), np.concatenate(tri), np.concatenate(mat)), wheel))
+                              pieces(np.concatenate(pos), np.concatenate(nrm), np.concatenate(tri), np.concatenate(mat),
+                                     [np.concatenate(uv0), np.concatenate(uv1)]), wheel))
         if any(p.role == "body" for p in parts):
             dist = models[0].mesh.lods[min(level, len(models[0].mesh.lods) - 1)].distance
             lods.append(Lod(parts, float(dist) if dist else None))
@@ -413,7 +429,7 @@ def shape(models: list[Model], *, max_levels: int = 4) -> Shape | None:
         return None
     wheels = [[round(float(v), 4) for v in [*local(centres[k:k + 1])[0], radii[k]]] for k in range(4)]
     body = np.concatenate([p.positions for part in lods[0].parts if part.role == "body" for p in part.pieces])
-    return Shape(lods, entries, wheels, [], float(body[:, 1].max()), float(np.ptp(body[:, 2])))
+    return Shape(lods, entries, wheels, [], float(body[:, 1].max()), float(np.ptp(body[:, 2])), paths)
 
 
 SUFFIX = ("lf", "rf", "lr", "rr")
@@ -518,19 +534,80 @@ def car_models(game: Game, car: Car) -> list[Model]:
     return out
 
 
+# ----------------------------------------------------------------- textures
+
+
+def dress(game: Game, s: Shape, images: textures.Images, library: materials.Library) -> None:
+    """Each material's colour, look and textures from its file: the base colour (a car's layered paint baked into
+    one image, its livery and decals at up to CAR_BASE pixels across, lights at twice CAR_SMALL, other parts at
+    CAR_SMALL), the normal and roughness/metal maps (`images.maps_px`), cut-outs and glass. Sets `s.images`."""
+    used: list[int] = []
+
+    def local(index: int | None) -> int | None:
+        if index is None:
+            return None
+        if index not in used:
+            used.append(index)
+        return used.index(index)
+
+    for entry, path in zip(s.materials, s.paths):
+        if not path:
+            continue
+        m = library.material(path)
+        if m.glass:
+            entry["kind"] = "glass"
+        if m.colour is not None:
+            entry["colour"] = [round(float(c), 4) for c in m.colour[:3]]
+        if m.roughness is not None:
+            entry["roughness"] = round(m.roughness, 3)
+        if m.metallic is not None:
+            entry["metallic"] = round(m.metallic, 3)
+        big = entry["kind"] in ("paint", "decal") or re.search(r"skin|livery|decal|logo|number", entry["name"], re.I)
+        look = images.look(m, textures.CAR_BASE if big else (textures.CAR_SMALL * 2 if entry["kind"] == "light" else textures.CAR_SMALL))
+        if look is None:
+            if m.alpha == "BLEND":
+                entry["alphaMode"] = "BLEND"
+                entry.setdefault("alpha", 0.45)
+            continue
+        entry["colour"] = [round(float(c), 4) for c in look.colour[:3]]
+        entry["texture"] = local(look.image)
+        if look.normal is not None:
+            entry["normalTexture"] = local(look.normal)
+        if look.mr is not None:
+            entry["mrTexture"] = local(look.mr)
+        entry["alphaMode"] = look.alpha
+        if look.alpha == "MASK":
+            entry["alphaCutoff"] = round(m.cutoff, 3)
+        if look.alpha == "BLEND":
+            entry["alpha"] = round(look.colour[3], 3)
+        if m.double_sided or look.alpha != "OPAQUE":
+            entry["doubleSided"] = True
+        entry["uvSet"] = 1 if m.uv_set == 1 else 0
+    s.images = used
+
+
+def _image_size(data: bytes) -> tuple[int, int]:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as im:
+        return im.size
+
+
 # ----------------------------------------------------------------- the car file (as 3DHeat Assetto Corsa writes it)
 
 
-def car_blob(s: Shape) -> tuple[bytes, list[dict]]:
+def car_blob(s: Shape, *, uvs: bool = True) -> tuple[bytes, list[dict]]:
     data = bytearray()
 
-    def put(raw: bytes) -> int:
-        while len(data) % 2:
+    def put(raw: bytes, align: int = 2) -> int:
+        while len(data) % align:
             data.append(0)
         at = len(data)
         data.extend(raw)
         return at
 
+    textured = {k for k, m in enumerate(s.materials) if "texture" in m}
+    second = {k for k in textured if s.materials[k].get("uvSet") == 1}
     lods = []
     for lod in s.lods:
         parts = []
@@ -542,8 +619,15 @@ def car_blob(s: Shape) -> tuple[bytes, list[dict]]:
                 if p.normals is not None and np.any(p.normals):
                     normal_at = put(np.clip(np.round(p.normals * 127), -127, 127).astype("i1").tobytes())
                 face_at = put(p.faces.astype("<u2").tobytes())
-                pcs.append({"vertexAt": vertex_at, "vertices": int(len(p.positions)), "normalAt": normal_at,
-                            "faceAt": face_at, "faces": int(len(p.faces)), "groups": [list(g) for g in p.groups]})
+                piece = {"vertexAt": vertex_at, "vertices": int(len(p.positions)), "normalAt": normal_at,
+                         "faceAt": face_at, "faces": int(len(p.faces)), "groups": [list(g) for g in p.groups]}
+                if uvs:
+                    mats = {g[0] for g in p.groups}
+                    uv = p.uvs[0] if p.uvs else None
+                    piece["uvAt"] = put(uv.astype("<f4").tobytes(), 4) if (uv is not None and mats & textured) else -1
+                    uv2 = p.uvs[1] if len(p.uvs) > 1 else None
+                    piece["uv2At"] = put(uv2.astype("<f4").tobytes(), 4) if (uv2 is not None and mats & second) else -1
+                pcs.append(piece)
             entry = {"name": part.name, "role": part.role, "pivot": part.pivot, "pieces": pcs}
             if part.wheel is not None:
                 entry["wheel"] = part.wheel
@@ -555,11 +639,17 @@ def car_blob(s: Shape) -> tuple[bytes, list[dict]]:
     return bytes(data), lods
 
 
-def pack(cars: list[tuple[Car, Shape]], path: Path) -> int:
-    """The viewer's car file (`.h3dcars`, version 2), laid out as 3DHeat Assetto Corsa writes it."""
+def pack(cars: list[tuple[Car, Shape]], path: Path, images: list[tuple[bytes, str]] | None = None) -> int:
+    """
+    The viewer's car file (`.h3dcars`), laid out as 3DHeat Assetto Corsa writes it: `H3DCARS3`, a u32 header
+    length, the JSON header, spaces to a 4-byte boundary, each car's data (gzip), then the images (JPEG/PNG as
+    they are, each once however many cars use it; a car's `images` give their absolute offsets in the file).
+    Without `images` (no textures) the file is version 2 (`H3DCARS2`), as before.
+    """
+    v3 = images is not None
     blobs, entries = [], []
     for car, s in cars:
-        raw, lods = car_blob(s)
+        raw, lods = car_blob(s, uvs=v3)
         blob = gzip.compress(raw, compresslevel=6)
         blobs.append(blob)
         brand = car.brand or car.name.split(" ")[0]
@@ -569,45 +659,70 @@ def pack(cars: list[tuple[Car, Shape]], path: Path) -> int:
             "height": round(s.height, 3), "length": round(s.length, 3), "wheels": s.wheels, "lights": s.lights,
             "materials": s.materials, "lods": lods, "dataAt": 0, "dataBytes": len(blob), "rawBytes": len(raw),
         })
+    used = sorted({i for _, s in cars for i in s.images}) if v3 else []
+    sizes = {i: _image_size(images[i][0]) for i in used} if v3 else {}
 
     def header() -> bytes:
-        return json.dumps({"format": "heat3d-cars", "version": FORMAT_VERSION, "game": GAME,
+        return json.dumps({"format": "heat3d-cars", "version": FORMAT_VERSION if v3 else 2, "game": GAME,
                            "source": f"heat3d-acevo {__version__}", "cars": entries}, separators=(",", ":")).encode()
 
-    for _ in range(4):
+    for _ in range(6):
         start = 12 + len(header())
         start += -start & 3
         at = start
         for e, b in zip(entries, blobs):
             e["dataAt"] = at
             at += len(b)
+        where = {}
+        for i in used:
+            at += -at & 3
+            where[i] = at
+            at += len(images[i][0])
+        if v3:
+            for e, (_, s) in zip(entries, cars):
+                e["images"] = [{"at": where[i], "bytes": len(images[i][0]), "mime": images[i][1],
+                                "width": sizes[i][0], "height": sizes[i][1]} for i in s.images]
         h = header()
         if 12 + len(h) + (-(12 + len(h)) & 3) == start:
             break
     else:
         raise RuntimeError("the car file's header did not settle")
-    out = bytearray(MAGIC + struct.pack("<I", len(h)) + h)
+    out = bytearray((MAGIC if v3 else MAGIC_V2) + struct.pack("<I", len(h)) + h)
     out += b" " * (-len(out) & 3)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         f.write(out)
+        pos = len(out)
         for b in blobs:
             f.write(b)
+            pos += len(b)
+        for i in used:
+            f.write(b"\0" * (-pos & 3))
+            pos += -pos & 3
+            assert pos == where[i]
+            f.write(images[i][0])
+            pos += len(images[i][0])
     return path.stat().st_size
 
 
 def read_pack(path: Path) -> tuple[dict, list[bytes]]:
     raw = Path(path).read_bytes()
-    if raw[:8] != MAGIC:
-        raise ValueError(f"{path} is not a version 2 car file")
+    if raw[:8] not in (MAGIC, MAGIC_V2):
+        raise ValueError(f"{path} is not a car file of version 2 or 3")
     (n,) = struct.unpack_from("<I", raw, 8)
     header = json.loads(raw[12:12 + n])
     return header, [gzip.decompress(raw[c["dataAt"]:c["dataAt"] + c["dataBytes"]]) for c in header["cars"]]
 
 
-def build_pack(game: Game, out: Path, *, only: list[str] | None = None, log=print) -> dict:
+#: Images per car above this many bytes: its normal and roughness/metal maps are left out.
+CAR_BUDGET = 4_000_000
+
+
+def build_pack(game: Game, out: Path, *, only: list[str] | None = None, textured: bool = True, log=print) -> dict:
     done: list[tuple[Car, Shape]] = []
     skipped: dict[str, str] = {}
+    library = materials.Library(game.read)
+    images = textures.Images(game.read, base=textures.CAR_BASE, maps=textures.CAR_MAPS // 2) if textured else None
     for car in all_cars(game):
         if only and car.id not in only:
             continue
@@ -618,9 +733,25 @@ def build_pack(game: Game, out: Path, *, only: list[str] | None = None, log=prin
             skipped[car.id] = why
             log(f"  {car.id}: skipped, {why}")
             continue
+        note = ""
+        if images is not None:
+            dress(game, s, images, library)
+            size = sum(len(images.images[i][0]) for i in s.images)
+            if size > CAR_BUDGET:
+                for e in s.materials:
+                    e.pop("normalTexture", None)
+                    e.pop("mrTexture", None)
+                keep = {e[k] for e in s.materials for k in ("texture",) if k in e}
+                s.images = [g for k, g in enumerate(s.images) if k in keep]
+                remap = {k: n for n, k in enumerate(sorted(keep))}
+                for e in s.materials:
+                    if "texture" in e:
+                        e["texture"] = remap[e["texture"]]
+                size = sum(len(images.images[i][0]) for i in s.images)
+            note = f", {len(s.images)} images {size / 1e6:.1f} MB"
         done.append((car, s))
-        log(f"  {car.id}: {len(s.lods)} levels, finest {sum(p.faces for p in s.lods[0].parts):,} triangles")
-    size = pack(done, out) if done else 0
+        log(f"  {car.id}: {len(s.lods)} levels, finest {sum(p.faces for p in s.lods[0].parts):,} triangles{note}")
+    size = pack(done, out, images.images if images is not None else None) if done else 0
     if done:
         log(f"wrote {out} ({size} bytes): {len(done)} cars, {len(skipped)} skipped")
     return {"cars": len(done), "skipped": skipped, "bytes": size}

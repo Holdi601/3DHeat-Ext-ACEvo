@@ -25,6 +25,10 @@ import numpy as np
 from .protobuf import Malformed, Message, packed_varints
 
 
+#: The fields of the texture-coordinate sets 0-3.
+UV_FIELDS = (7, 14, 15, 16)
+
+
 class Unreadable(ValueError):
     """Not an EVO model file."""
 
@@ -54,6 +58,7 @@ class Lod:
     ranges: list[Range] = field(default_factory=list)
     bones: list[Bone] = field(default_factory=list)
     distance: float = 0.0
+    uv_sets: list[np.ndarray | None] = field(default_factory=list)  # sets 0-3 (fields 7, 14, 15, 16)
 
     def faces_of(self, rng: Range) -> np.ndarray:
         return self.indices.reshape(-1)[rng.start:rng.start + rng.count].reshape(-1, 3)
@@ -104,6 +109,7 @@ def read_lod(m: Message) -> Lod:
         raise Unreadable(f"{len(idx)} indices into {n} vertices do not make triangles")
     nrm = _floats(m, 6, 3)
     uv = _floats(m, 7, 2)
+    sets = [uv] + [_floats(m, k, 2) for k in UV_FIELDS[1:]]
     bi = _floats(m, 10, 4)
     ranges = [Range(r.str(1), r.int(2), r.int(3), r.str(4)) for r in m.msgs(4)]
     bones = [Bone(b.str(1), b.str(2), _matrix(b.msg(3))) for b in m.msgs(12)]
@@ -116,6 +122,7 @@ def read_lod(m: Message) -> Lod:
         ranges=ranges,
         bones=bones,
         distance=m.float(3),
+        uv_sets=[s if s is not None and len(s) == n else None for s in sets],
     )
 
 
@@ -141,7 +148,8 @@ def read(data: bytes) -> Mesh:
 
 
 def encode(lods: list[dict]) -> bytes:
-    """A `.mesh` from dicts: positions (n,3), indices (m,3), optional normals, ranges [(name, start, count)], bones [(name, parent, 4x4)], bone_of (n,)."""
+    """A `.mesh` from dicts: positions (n,3), indices (m,3), optional normals, uvs [set 0, set 1, ...] (n,2),
+    ranges [(name, start, count[, material path])], bones [(name, parent, 4x4)], bone_of (n,)."""
     from .protobuf import f_bytes, f_float, f_str, f_varint, enc_varint
 
     def vec3(num, v):
@@ -155,12 +163,16 @@ def encode(lods: list[dict]) -> bytes:
         body = f_varint(1, 1)
         if l.get("distance"):
             body += f_float(3, l["distance"])
-        for name, start, count in l.get("ranges", []):
-            r = f_str(1, name) + (f_varint(2, start) if start else b"") + f_varint(3, count) + f_str(4, f"content/x/materials/{name}.material")
+        for name, start, count, *path in l.get("ranges", []):
+            where = path[0] if path else f"content/x/materials/{name}.material"
+            r = f_str(1, name) + (f_varint(2, start) if start else b"") + f_varint(3, count) + f_str(4, where)
             body += f_bytes(4, r)
         body += f_bytes(5, pos.tobytes())
         if l.get("normals") is not None:
             body += f_bytes(6, np.asarray(l["normals"], dtype="<f4").tobytes())
+        for k, uv in enumerate(l.get("uvs", [])):
+            if uv is not None:
+                body += f_bytes(UV_FIELDS[k], np.asarray(uv, dtype="<f4").tobytes())
         if l.get("bone_of") is not None:
             bi = np.zeros((len(pos), 4), dtype="<f4")
             bi[:, 0] = l["bone_of"]

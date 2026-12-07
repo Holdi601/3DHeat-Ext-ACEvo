@@ -10,11 +10,13 @@ gives the [3DHeat](https://github.com/Holdi601/3DHeat) viewer what it needs to
 show your driving on the real track:
 
 - every **track layout** as a 3D course: the road, kerbs, grass, sand and
-  barriers, buildings, stands and trees, each surface in its material's colour, its
-  ideal line, pit lane, track limits, grid, pit boxes and timing gates, the
+  barriers, buildings, stands and trees, each surface with its own textures as
+  the game draws it (base colour, cut-out foliage and fences, glass, normal and
+  roughness/metal maps), its ideal line, pit lane, track limits, grid, pit boxes and timing gates, the
   game's tracks and mod tracks alike;
 - a **car file** with every car in its own shape at its true size, the wheels
-  apart, for the Race tab;
+  apart, in its default paint with its decals, lights, rims and tyres textured,
+  for the Race tab;
 - the **catalogue**: each car's card (name, make and weight; class, year and
   power where a card gives them), each track's layouts and lengths.
 
@@ -97,15 +99,17 @@ You need: Windows (or Linux with Steam), [Python](https://www.python.org/downloa
 | `games [--json]` | where the game is, its packages, mods and counts |
 | `tracks [--json]` | every track and layout, the game's and mods', with name, length and origin |
 | `course <lap or session file \| track[@layout]>` | one layout as a course: `<track>__<layout>.glb` and `.course.json` |
-| `cars [-o file.h3dcars] [--only ID...]` | every car's shape in one car file |
+| `cars [-o file.h3dcars] [--only ID...] [--no-textures]` | every car's shape and textures in one car file |
 | `catalogue [--json] [-o file]` | the cars' cards and the tracks' layouts |
 | `files [TEXT] [--json]` | the files in the game's packages, with sizes and which package |
 | `convert <replay>` | replays: not readable yet; exits 2 and says so |
 
 `course` options: `-o FOLDER` (default `$HEAT3D_LEVELS/assetto-corsa-evo/courses`,
 else here), `--no-scenery` (only road, kerbs, grass, sand and barriers),
-`--no-trees`, `--no-colours` (one colour per kind of surface), `--detail-budget N`
-(a ceiling on the scenery's triangles).
+`--no-trees`, `--no-colours` (one colour per kind of surface), `--no-textures`
+(each surface in its material's colour only), `--no-maps` (base-colour images
+only, no normal or roughness/metal maps), `--detail-budget N` (a ceiling on the
+scenery's triangles).
 Every command takes `--install FOLDER` and `--no-mods`.
 
 Exit status: 0 done; 1 reading or writing failed; 2 nothing found (no
@@ -119,12 +123,19 @@ where the track's scenes place it, one part per kind of surface by the
 models' materials and names: `ground:road`, `ground:kerbs`, `ground:terrain`,
 `ground:sand`, `structure:barriers`, `structure:objects` (buildings, stands,
 signs) and `structure:trees` (the instanced trees at their coarsest level, every
-k-th copy beyond a million triangles); one primitive per material, drawn in the
-material's colour: the average of its base-colour texture (every compressed
-block decoded, BC1 and BC7), else its `ksBaseColor`, as `COLOR_0` with a white
-`baseColorFactor`. Nets and other `Fence` surfaces are half see-through
-(`BLEND`), as their holes need the texture itself; textures are not written
-(the game stores them in the GPU's tiled layout). The ideal line (`line:racing`), the pit
+k-th copy beyond a million triangles); one primitive per material (course
+format 3) with its base-colour texture (at most 512 pixels across, JPEG, PNG
+where its alpha cuts the surface out), `TEXCOORD_0` (the mesh's texture
+coordinates times the material's scale), its normal map (glTF convention) and
+metallic-roughness map (R occlusion, G roughness, B metallic; at most 256
+pixels across), each image once however many materials use it; foliage, nets,
+fences and painted lines cut out (`MASK`), glass blended (`BLEND`), both sides
+where the game draws both. Every primitive also carries its material's colour
+as `COLOR_0` (the texture's average, else its `ksBaseColor`) with a white
+`baseColorFactor`, for a far or untextured draw; a texture that cannot be read
+leaves its surface in that colour (counted as `unreadableTextures` in the
+card). The red, green and blue detail layers the game blends over a surface's
+base layer are not drawn. The ideal line (`line:racing`), the pit
 lane (`line:pit`) and the timing gates (`marker:start-finish`,
 `marker:sector N`) drawn on the ground. Collision, shadow and camera models, invisible
 walls (`physics` materials), occluders and other layouts' barriers are left out; barriers and buildings come from their
@@ -138,12 +149,24 @@ origin (the game or a mod's package); the lines `racingLine`, `centreLine`,
 right end, distance along the centre line, the finish first); and the
 triangles per part.
 
-**The car file** (`.h3dcars`, version 2, as 3DHeat Assetto Corsa writes it):
-per car its folder name (the id the telemetry names it by), make, model, year,
-length, height, its four wheels and up to four levels of detail, each the body
-and the wheels apart with their materials: the car's exterior model, its rims
-and tyres at its wheel bones. Interior, driver, belts, nets, collision and
-shadow models and optional parts are left out.
+**The car file** (`.h3dcars`, version 3, `H3DCARS3`, as 3DHeat Assetto Corsa
+writes it): per car its folder name (the id the telemetry names it by), make,
+model, year, length, height, its four wheels and up to four levels of detail,
+each the body and the wheels apart with their materials: the car's exterior
+model, its rims and tyres at its wheel bones. Interior, driver, belts, nets,
+collision and shadow models and optional parts are left out. Each material has
+its colour as seen (`colour`) and, where the game gives one, its image
+(`texture`, `normalTexture`, `mrTexture` into the car's `images`), `alphaMode`
+(decals and grilles `MASK`, glass `BLEND`), `doubleSided`, `roughness` and
+`metallic`; the default paint is baked from the game's layered paint (a splat
+map choosing between the base colour and three paint colours) into one image of
+up to 1024 pixels, the livery and decals up to 1024, lights 512, other parts
+256, normal and roughness/metal maps 256 (left out when a car's images would
+pass about 4 MB). Pieces with a textured material carry their texture
+coordinates (`uvAt`, float32 u, v, 4-byte aligned in the car's data); the
+images (JPEG, PNG where alpha is used) follow the cars' data in the file, each
+once, at the absolute offsets the cars' `images` give. `--no-textures` writes
+version 2 as before.
 
 ## Where the game keeps its content
 

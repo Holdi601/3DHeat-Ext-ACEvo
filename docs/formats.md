@@ -45,6 +45,7 @@ tool reads:
 | level | 3 | the distance the level is drawn from |
 | level | 4 | a material range (repeated): 1 material name, 2 first index, 3 index count, 4 material path |
 | level | 5, 6, 7 | positions, normals (3 floats each), texture coordinates (2 floats) per vertex |
+| level | 14, 15, 16 | texture-coordinate sets 1-3 (2 floats per vertex) |
 | level | 10 | bone indices (4 floats per vertex, the first used) |
 | level | 11 | the triangles (packed varints, three per face) |
 | level | 12 | a bone (repeated): 1 name, 2 parent's name, 3 local matrix (16 floats) |
@@ -52,6 +53,52 @@ tool reads:
 Vertices are stored in the model's resting pose, so a level is drawn from its
 streams alone; a vertex's bone says which part (a wheel, a door) it moves
 with.
+
+## Textures (`.texture`, `.texturemips`)
+
+A texture is two files. `<name>.texture` is a small Protocol Buffers header:
+1 width, 2 height, 3 mip levels, 4 format, 6 layers (1 a plain picture, 6 a
+cube), 13 set to 1 when the pixels are tiled. `<name>.texturemips` holds every
+mip level in turn, the largest first.
+
+| Format | Elements | Holds |
+|---|---|---|
+| 2, 3 | 8-bit RGBA (3 sRGB) | small pictures, displays |
+| 5, 6 | 8-bit BGRA (6 sRGB) | decals, lights |
+| 12, 13 | BC1 (13 sRGB) | colours, some normal maps |
+| 16, 17 | BC3 (17 sRGB) | colours with alpha (foliage) |
+| 26 | BC6H (unsigned) | normal maps |
+| 27 | BC4 | roughness, occlusion, masks |
+| 33, 34 | BC7 (34 sRGB) | colours, masks |
+| 35 | BC5 | two-channel normal maps |
+
+In the tiled layout each level is cut into 64 KiB tiles, the tiles of a level
+row by row; inside a tile the elements (a 4x4 block of a compressed format,
+else a pixel) are plain rows as well, as many across as the standard tile
+shape for the element size gives: 64 x 64 for 16-byte blocks, 128 x 64 for
+8-byte blocks, 128 x 128 for 4-byte pixels. A level is padded with zeros to
+whole tiles across and down, and the small levels are not packed together: a
+level smaller than a tile still takes a whole one. Without field 13 the levels
+are plain rows, one after the other.
+
+## Materials (`.material`)
+
+One Protocol Buffers message: 1 the shader, 4 the parameters (1 name, 2 a value:
+1 a float, 2 { 1 u, 2 v }, 4 { 1 r, 2 g, 3 b, 4 a }), 5 the texture slots
+(1 name, 2 { 2 the texture's path }). A material keeps every parameter and slot
+it was ever given; switches (`Base_HasBaseColorMap`, `HasNormalMap`, ...) say
+which are used. The layered shaders (`UberMaterial`, `UberBiplanarMaterial`,
+`DynamicTrack`, `UberVehicleMaterial`, `Fence`, ...) draw a base layer from the
+`Base_` slots and parameters (`Base_BaseColorMap`, `Base_NormalMap`,
+`Base_RoughnessMap`, `Base_MetalnessMap`, `Base_AmbientOcclusionMap`,
+`Base_OpacityMap`, `Base_UVscale`, `Base_UVchannel`), with red, green and blue
+layers (`Red_Basecolor`, `Red_BaseColorMap`, ...) blended over it by the
+channels of a splat map (`SpatMap`) - on a car this is the paint. The plain
+shaders (`Subsurface`, `Grass`, `CrossImpostor`, `TerrainNew`, ...) use
+`txDiffuse`, `NormalMap`, `RoughnessMap`, `OpacityMap`. `blendMode` 0 is solid,
+1 blended, 2 and 4 cut out by alpha (`a2cCutoff`); `cullMode` 2 draws both
+sides. `editor/textures/default_material/...` and `albedo2` are stand-ins for
+"no texture".
 
 ## Scenes (`.scene`)
 

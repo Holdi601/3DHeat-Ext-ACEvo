@@ -119,7 +119,7 @@ def test_cars_file_has_the_car_at_true_size(tmp_path):
     out = tmp_path / "cars.h3dcars"
     assert cli.main(["cars", "--install", str(install), "-o", str(out)]) == 0
     header, blobs = cars.read_pack(out)
-    assert header["format"] == "heat3d-cars" and header["version"] == 2 and header["game"] == "assetto-corsa-evo"
+    assert header["format"] == "heat3d-cars" and header["version"] == 3 and header["game"] == "assetto-corsa-evo"
     c, other = header["cars"]
     # The second car's rims come from the first car's folder: its wheels are as big.
     assert other["key"] == "ks_testa_gtr" and other["wheels"][0][3] == pytest.approx(0.33, abs=0.01)

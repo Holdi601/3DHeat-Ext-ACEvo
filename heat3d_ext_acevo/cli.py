@@ -119,7 +119,8 @@ def cmd_course(a) -> int:
     if out.suffix.lower() == ".glb":
         out = out.parent
     try:
-        write(g, lay, out, scenery=not a.no_scenery, trees=not a.no_trees, budget=a.detail_budget, colours=not a.no_colours)
+        write(g, lay, out, scenery=not a.no_scenery, trees=not a.no_trees, budget=a.detail_budget, colours=not a.no_colours,
+              textured=not a.no_textures, maps_px=0 if a.no_maps else 256)
     except mesh.Unreadable as e:
         print(f"{lay.id}: {e}", file=sys.stderr)
         return 1
@@ -133,7 +134,7 @@ def cmd_cars(a) -> int:
     if g is None:
         return 2
     out = Path(a.out or (_levels() / f"{SUBDIR}.h3dcars"))
-    res = build_pack(g, out, only=a.only)
+    res = build_pack(g, out, only=a.only, textured=not a.no_textures)
     if not res["cars"]:
         print("no car with a readable model and four wheels", file=sys.stderr)
         return 2
@@ -222,6 +223,8 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--no-scenery", action="store_true", help="only the road, kerbs, grass, sand and barriers, no buildings or stands")
     q.add_argument("--no-trees", action="store_true", help="no trees and bushes")
     q.add_argument("--no-colours", action="store_true", help="one plain colour per kind of surface, not each material's own")
+    q.add_argument("--no-textures", action="store_true", help="each surface in its material's colour only, no images")
+    q.add_argument("--no-maps", action="store_true", help="base-colour images only, no normal or roughness/metal maps")
     q.add_argument("--scenery", action="store_true", help=argparse.SUPPRESS)  # the default since 0.2.0
     q.add_argument("--trees", action="store_true", help=argparse.SUPPRESS)  # the default since 0.2.0
     q.add_argument("--detail-budget", type=int, default=4_000_000, help="a ceiling on the scenery's triangles (default 4,000,000)")
@@ -230,6 +233,7 @@ def parser() -> argparse.ArgumentParser:
     q = sub.add_parser("cars", help="every car in its own shape and size, as a car file for the Race tab")
     q.add_argument("-o", "--out", default=None, help=f"the .h3dcars file (default: $HEAT3D_LEVELS/{SUBDIR}/{SUBDIR}.h3dcars)")
     q.add_argument("--only", nargs="*", default=None, help="only these car ids")
+    q.add_argument("--no-textures", action="store_true", help="each part in its colour only (a version 2 car file)")
     common(q)
     q.set_defaults(run=cmd_cars)
 

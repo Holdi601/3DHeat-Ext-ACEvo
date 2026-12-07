@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+- Real textures (course format 3, car file version 3): the game's `.texturemips` are read as pictures. Each
+  mip level lies in 64 KiB tiles, row by row, the elements inside a tile in plain rows (64 x 64 for 16-byte
+  blocks, 128 x 64 for 8-byte, 128 x 128 for 4-byte pixels), each level padded to whole tiles; BC1, BC3,
+  BC4, BC5, BC6H, BC7 and 8-bit RGBA/BGRA are decoded (textures.py, see Formats).
+- Courses: every surface with its base-colour texture (at most 512 pixels, JPEG, PNG where it cuts out),
+  its texture coordinates times the material's scale, its normal map and roughness/metal map (at most 256
+  pixels), each image once; foliage, nets, fences and painted lines cut out (`MASK`), glass blended,
+  both sides where the game draws both; `COLOR_0` on every primitive (the material's colour). Courses grow
+  about 1.4 times (texture coordinates and images). `--no-textures`, `--no-maps`.
+- The car file is version 3 (`H3DCARS3`): each car in its default paint (the game's layered paint baked
+  into one image), its livery, decals, lights, rims and tyres textured, glass blended, decals cut out, the
+  materials' own colours, roughness and metal; texture coordinates per piece and the images after the
+  cars' data. `--no-textures` writes version 2 as before.
+- The app treats courses and car files made before 0.3.0 as outdated. Needs Pillow 11 or newer.
+
 ## 0.2.0
 
 - Courses look more like the game (course format 2): each surface is drawn in its own material's colour - the

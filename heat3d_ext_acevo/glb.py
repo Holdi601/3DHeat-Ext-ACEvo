@@ -1,4 +1,5 @@
-"""A small glTF 2.0 binary writer: named parts, material colours and base-colour textures, metres, Y up."""
+"""A small glTF 2.0 binary writer: named parts, material colours, base-colour, normal and metallic-roughness
+textures, metres, Y up."""
 
 from __future__ import annotations
 
@@ -29,6 +30,17 @@ class Part:
     normals: np.ndarray | None = None
     #: The material's name, for a reader to see.
     material: str = ""
+    #: Images (indices like `image`, same texture coordinates): a tangent-space normal map (+Y up) and glTF's
+    #: metallic-roughness map (R occlusion when `occlusion`, G roughness, B metallic).
+    normal_image: int | None = None
+    mr_image: int | None = None
+    occlusion: bool = False
+    #: The material's own roughness and metallic (glTF factors) where it has no map for them.
+    roughness: float | None = None
+    metallic: float | None = None
+    double_sided: bool = True
+    #: material.extras.kind ("glass", ...), empty for none.
+    kind: str = ""
 
 
 def normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
@@ -67,9 +79,10 @@ def write(path: str | Path, parts: list[Part], *, extras: dict | None = None,
     """
     Write the parts; returns the bytes written. Empty parts are left out.
 
-    A primitive without a texture carries its material's colour as COLOR_0
-    (as it is seen, like a texture's texels), with a white baseColorFactor so
-    the two do not multiply; a textured one has no COLOR_0.
+    Every primitive carries its material's colour as COLOR_0 (as it is seen,
+    like a texture's texels), with a white baseColorFactor: an untextured one
+    is drawn in it, a textured one draws its texture alone and keeps COLOR_0
+    for a far or untextured draw (the viewer's rule; not multiplied).
     `images` are (encoded bytes, mime type), embedded once each.
     """
     blob = bytearray()
@@ -88,23 +101,35 @@ def write(path: str | Path, parts: list[Part], *, extras: dict | None = None,
         views.append(view)
         return len(views) - 1
 
+    def texture(image: int) -> int:
+        if image not in texture_of:
+            textures.append({"source": image, "sampler": 0})
+            texture_of[image] = len(textures) - 1
+        return texture_of[image]
+
     def material(part: Part) -> int:
-        key = (part.image, part.alpha, round(part.cutoff, 3), tuple(round(c, 4) for c in part.colour) if part.image is None else None,
-               part.material if part.image is not None else part.name)
+        textured = part.image is not None and images is not None
+        key = (part.image, part.alpha, round(part.cutoff, 3), tuple(round(c, 4) for c in part.colour) if not textured else None,
+               part.material if textured else part.name, part.normal_image, part.mr_image, part.occlusion, part.roughness,
+               part.metallic, part.double_sided, part.kind)
         if key in material_of:
             return material_of[key]
-        pbr: dict = {"metallicFactor": 0.0, "roughnessFactor": 0.9}
-        if part.image is not None and images is not None:
-            if part.image not in texture_of:
-                textures.append({"source": part.image, "sampler": 0})
-                texture_of[part.image] = len(textures) - 1
-            pbr["baseColorTexture"] = {"index": texture_of[part.image]}
-            if part.alpha == "BLEND":
-                pbr["baseColorFactor"] = [1.0, 1.0, 1.0, float(part.colour[3])]
-        else:
-            # The colour is COLOR_0's; a white factor keeps factor x COLOR_0 that colour.
-            pbr["baseColorFactor"] = [1.0, 1.0, 1.0, float(part.colour[3])]
-        m: dict = {"name": part.material or part.name, "pbrMetallicRoughness": pbr, "doubleSided": True}
+        pbr: dict = {"metallicFactor": 0.0 if part.metallic is None else float(part.metallic),
+                     "roughnessFactor": 0.9 if part.roughness is None else float(part.roughness)}
+        # The colour is COLOR_0's (a white factor keeps factor x COLOR_0 that colour); alpha for BLEND.
+        pbr["baseColorFactor"] = [1.0, 1.0, 1.0, float(part.colour[3]) if part.alpha == "BLEND" else 1.0]
+        m: dict = {"name": part.material or part.name, "pbrMetallicRoughness": pbr, "doubleSided": bool(part.double_sided)}
+        if textured:
+            pbr["baseColorTexture"] = {"index": texture(part.image)}
+            if part.normal_image is not None:
+                m["normalTexture"] = {"index": texture(part.normal_image), "texCoord": 0, "scale": 1.0}
+            if part.mr_image is not None:
+                pbr["metallicRoughnessTexture"] = {"index": texture(part.mr_image)}
+                pbr["metallicFactor"] = pbr["roughnessFactor"] = 1.0
+                if part.occlusion:
+                    m["occlusionTexture"] = {"index": texture(part.mr_image)}
+        if part.kind:
+            m["extras"] = {"kind": part.kind}
         if part.alpha == "MASK":
             m.update(alphaMode="MASK", alphaCutoff=float(part.cutoff))
         elif part.alpha == "BLEND":
@@ -134,19 +159,20 @@ def write(path: str | Path, parts: list[Part], *, extras: dict | None = None,
         views[-1]["byteStride"] = 4
         accessors.append({"bufferView": add(tri.tobytes(), 34963), "componentType": 5125, "count": tri.size, "type": "SCALAR"})
         attributes = {"POSITION": a_pos, "NORMAL": a_pos + 1}
+        # The material's colour per vertex: what an untextured (or far) draw shows.
+        rgba = np.clip(np.round(np.asarray(part.colour, dtype=np.float64) * 255), 0, 255).astype(np.uint8)
+        colours = np.ascontiguousarray(np.tile(rgba, (len(pos), 1)))
+        accessors.append({"bufferView": add(colours.tobytes(), 34962), "componentType": 5121, "normalized": True,
+                          "count": len(pos), "type": "VEC4"})
+        attributes["COLOR_0"] = len(accessors) - 1
         if part.image is not None and part.uvs is not None and images is not None:
             uv = np.ascontiguousarray(part.uvs, dtype=np.float32)
             accessors.append({"bufferView": add(uv.tobytes(), 34962), "componentType": 5126, "count": len(uv), "type": "VEC2"})
             attributes["TEXCOORD_0"] = len(accessors) - 1
         else:
-            # Untextured: the material's colour per vertex.
-            rgba = np.clip(np.round(np.asarray(part.colour, dtype=np.float64) * 255), 0, 255).astype(np.uint8)
-            colours = np.ascontiguousarray(np.tile(rgba, (len(pos), 1)))
-            accessors.append({"bufferView": add(colours.tobytes(), 34962), "componentType": 5121, "normalized": True,
-                              "count": len(pos), "type": "VEC4"})
-            attributes["COLOR_0"] = len(accessors) - 1
             part = Part(part.name, part.positions, part.triangles, part.colour, alpha="OPAQUE" if part.alpha == "MASK" else part.alpha,
-                        material=part.material)
+                        material=part.material, roughness=part.roughness, metallic=part.metallic,
+                        double_sided=part.double_sided, kind=part.kind)
         if part.name not in by_name:
             by_name[part.name] = []
             order.append(part.name)
