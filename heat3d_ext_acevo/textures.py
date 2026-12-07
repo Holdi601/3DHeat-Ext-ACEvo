@@ -294,6 +294,10 @@ class Images:
         self._hash: dict[bytes, int] = {}
         self._looks: dict[tuple, Look | None] = {}
 
+    def forget(self) -> None:
+        """Let the decoded pixels go (the encoded images and the looks stay): between cars."""
+        self._pixels.clear()
+
     @property
     def bytes(self) -> int:
         return sum(len(d) for d, _ in self.images)

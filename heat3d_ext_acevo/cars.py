@@ -749,6 +749,7 @@ def build_pack(game: Game, out: Path, *, only: list[str] | None = None, textured
                         e["texture"] = remap[e["texture"]]
                 size = sum(len(images.images[i][0]) for i in s.images)
             note = f", {len(s.images)} images {size / 1e6:.1f} MB"
+            images.forget()
         done.append((car, s))
         log(f"  {car.id}: {len(s.lods)} levels, finest {sum(p.faces for p in s.lods[0].parts):,} triangles{note}")
     size = pack(done, out, images.images if images is not None else None) if done else 0
