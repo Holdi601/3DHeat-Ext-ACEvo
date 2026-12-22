@@ -320,3 +320,15 @@ def test_car_file_carries_the_paint_decals_and_texture_coordinates(tmp_path):
     # Without textures the file stays version 2.
     assert cli.main(["cars", "--install", str(install), "-o", str(out), "--no-textures"]) == 0
     assert out.read_bytes()[:8] == b"H3DCARS2"
+
+
+def test_shrinking_keeps_colour_where_alpha_is_zero():
+    # Alpha here is data (a mask or layer weight), not opacity: Pillow alone would weight the colour by it.
+    rgba = np.zeros((64, 64, 4), np.uint8)
+    rgba[..., 0], rgba[..., 1], rgba[..., 2] = 200, 120, 40
+    head = textures.Header(64, 64, 1, 2).encode()
+    got = textures.decode(head, rgba.tobytes(), 16)
+    assert got.shape == (16, 16, 4)
+    assert np.abs(got[..., :3].astype(int) - [200, 120, 40]).max() <= 1 and got[..., 3].max() == 0
+    small = textures._resized(rgba, 8, 8)
+    assert np.abs(small[..., :3].astype(int) - [200, 120, 40]).max() <= 1

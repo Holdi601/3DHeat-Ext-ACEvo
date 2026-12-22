@@ -166,6 +166,16 @@ def pick_level(h: Header, largest: int) -> int:
     return k
 
 
+def resize_bands(im, size: tuple[int, int], resample):
+    """An image resized channel by channel. Pillow weights an RGBA image's colour by its alpha when it resizes,
+    so where alpha is 0 the colour came out black: wrong where alpha is data (masks, layer weights, gloss)."""
+    from PIL import Image
+
+    if im.mode != "RGBA":
+        return im.resize(size, resample)
+    return Image.merge("RGBA", [band.resize(size, resample) for band in im.split()])
+
+
 def decode(header: bytes | Header, pixels: bytes, largest: int | None = None, level: int | None = None) -> np.ndarray:
     """A texture as RGBA uint8 (h, w, 4), from the level nearest `largest` pixels across, shrunk to at most that.
     One-channel formats come back grey (R = G = B), two-channel ones with B = 0, as stored."""
@@ -195,7 +205,7 @@ def decode(header: bytes | Header, pixels: bytes, largest: int | None = None, le
             raise Unreadable(f"the blocks do not decode ({e})") from None
     if largest and max(w, hh) > largest:
         s = largest / max(w, hh)
-        im = Image.fromarray(np.ascontiguousarray(rgba), "RGBA").resize((max(1, round(w * s)), max(1, round(hh * s))), Image.LANCZOS)
+        im = resize_bands(Image.fromarray(np.ascontiguousarray(rgba), "RGBA"), (max(1, round(w * s)), max(1, round(hh * s))), Image.LANCZOS)
         rgba = np.asarray(im)
     return np.ascontiguousarray(rgba)
 
@@ -232,7 +242,7 @@ def _resized(image: np.ndarray, width: int, height: int) -> np.ndarray:
     if image.shape[1] == width and image.shape[0] == height:
         return image
     mode = "RGBA" if image.ndim == 3 and image.shape[2] == 4 else "L"
-    return np.asarray(Image.fromarray(np.ascontiguousarray(image), mode).resize((width, height), Image.BILINEAR))
+    return np.asarray(resize_bands(Image.fromarray(np.ascontiguousarray(image), mode), (width, height), Image.BILINEAR))
 
 
 def to_linear(rgb8: np.ndarray) -> np.ndarray:

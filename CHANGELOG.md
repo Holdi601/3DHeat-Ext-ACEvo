@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Shrunk textures keep their colour where alpha is 0 or low: each channel is resized on its own (Pillow
+  weights an RGBA picture's colour by its alpha, which turned masks and layer weights black).
+
 ## 0.3.0
 
 - Real textures (course format 3, car file version 3): the game's `.texturemips` are read as pictures. Each
