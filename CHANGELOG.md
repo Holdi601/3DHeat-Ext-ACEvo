@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
+  installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
+  file already in the levels folder as `changed`, so the program offers to extract it again.
 - Shrunk textures keep their colour where alpha is 0 or low: each channel is resized on its own (Pillow
   weights an RGBA picture's colour by its alpha, which turned masks and layer weights black).
 
