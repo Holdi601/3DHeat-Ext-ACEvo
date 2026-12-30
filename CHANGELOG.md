@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (unreleased)
+
+- Detail steps for courses: after a course is written its structures are cut into cells, each a placed kind whose
+  finest shape is the course exactly as before and whose coarser shapes (about 1/4, 1/16, 1/64 of the triangles)
+  are drawn with distance (3DHeat-GameFiles 1.7.0 `lod-steps`, now a dependency). 3DHeat's Level detail has real
+  steps: Full is the course as before, triangle for triangle. `--no-lod-steps` keeps one mesh. Courses written
+  before keep working (not outdated); `python -m heat3d_gamefiles lod-steps <course.glb>` gives them steps.
+
 ## 0.4.0
 
 - Track materials that copy a shared material (field 20, overrides in 21/22) now take the parent's textures

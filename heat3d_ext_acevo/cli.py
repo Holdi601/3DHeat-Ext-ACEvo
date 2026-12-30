@@ -120,7 +120,7 @@ def cmd_course(a) -> int:
         out = out.parent
     try:
         write(g, lay, out, scenery=not a.no_scenery, trees=not a.no_trees, budget=a.detail_budget, colours=not a.no_colours,
-              textured=not a.no_textures, maps_px=0 if a.no_maps else 256)
+              textured=not a.no_textures, maps_px=0 if a.no_maps else 256, lod_steps=not a.no_lod_steps)
     except mesh.Unreadable as e:
         print(f"{lay.id}: {e}", file=sys.stderr)
         return 1
@@ -220,6 +220,7 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("target", help="a lap or session file (its track and layout), or a track id, with @layout for one layout")
     q.add_argument("-o", "--out", default=None, help=f"the folder to write into (default: $HEAT3D_LEVELS/{SUBDIR}/courses, else here)")
     common(q)
+    q.add_argument("--no-lod-steps", action="store_true", help="keep the course as one mesh (default: its structures in cells with simplified shapes for the distance, so 3DHeat's Level detail has steps; Full stays the course as written)")
     q.add_argument("--no-scenery", action="store_true", help="only the road, kerbs, grass, sand and barriers, no buildings or stands")
     q.add_argument("--no-trees", action="store_true", help="no trees and bushes")
     q.add_argument("--no-colours", action="store_true", help="one plain colour per kind of surface, not each material's own")

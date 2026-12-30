@@ -649,7 +649,7 @@ def build(game: Game, layout: Layout, *, scenery: bool = True, trees: bool = Tru
 
 def write(game: Game, layout: Layout, out_dir: Path, *, scenery: bool = True, trees: bool = True,
           budget: int = 4_000_000, colours: bool = True, textured: bool = True, maps_px: int = textures.LEVEL_MAPS,
-          log=print) -> list[Path]:
+          log=print, lod_steps: bool = True) -> list[Path]:
     """The course of one layout: `<id>.glb` and `<id>.course.json`. Nothing is written without a surface."""
     course = build(game, layout, scenery=scenery, trees=trees, budget=budget, colours=colours, textured=textured,
                    maps_px=maps_px, log=log)
@@ -663,6 +663,12 @@ def write(game: Game, layout: Layout, out_dir: Path, *, scenery: bool = True, tr
     info = out_dir / f"{stem}.course.json"
     info.write_text(json.dumps(course.info, separators=(",", ":")), encoding="utf-8")
     log(f"wrote {model.name} ({size} bytes) and {info.name}")
+    if lod_steps:
+        # Detail steps for 3DHeat (3DHeat-GameFiles lod-steps): structures in cells with simplified shapes, Full as written.
+        from heat3d_gamefiles.lodcells import add_lod_steps
+
+        st = add_lod_steps(model)
+        log(f"detail steps left out: {st['skipped']}" if st.get("skipped") else f"detail steps: {st['cells']} cells, triangles by step {st['steps']}")
     return [model, info]
 
 
