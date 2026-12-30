@@ -10,7 +10,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
-    "heat3d-gamefiles @ https://github.com/Holdi601/3DHeat-GameFiles/archive/b811a1cbcaff315a69d4033049f7aa1ef2604394.zip",
+    "heat3d-gamefiles @ https://github.com/Holdi601/3DHeat-GameFiles/archive/3f92ae0d7d5de58a954386ac39870287f085c239.zip",
     "numpy>=2.0",
     "Pillow>=11.0",
 ]
