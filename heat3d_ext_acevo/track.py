@@ -72,6 +72,16 @@ HOTLAP = re.compile(r"hotlap")
 COARSE_FROM = 2000
 
 
+#: Folders whose meshes the game never draws: its collision surfaces (`static_mesh/physics/...`), drawn in the
+#: editor's default material over the visible road.
+HIDDEN_FOLDERS = re.compile(r"(^|/)(physics|collision|colliders?)/", re.I)
+
+
+def hidden(path: str) -> bool:
+    """A mesh in one of the game's never-drawn folders."""
+    return bool(HIDDEN_FOLDERS.search(path.replace("\\", "/")))
+
+
 def _stem(path: str) -> str:
     return path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
 
@@ -503,7 +513,7 @@ def build(game: Game, layout: Layout, *, scenery: bool = True, trees: bool = Tru
         for n in layout.mesh_nodes():
             if n.type == "SMesh":
                 path = n.mesh
-                if not path or SKIP.search(_stem(path)) or SKIP.search(n.name) or (TREES.search(_stem(path)) and not trees):
+                if not path or hidden(path) or SKIP.search(_stem(path)) or SKIP.search(n.name) or (TREES.search(_stem(path)) and not trees):
                     continue
                 m = read(path)
                 if m is not None:
@@ -526,7 +536,7 @@ def build(game: Game, layout: Layout, *, scenery: bool = True, trees: bool = Tru
     else:
         for f in layout.models():
             stem = _stem(f)
-            if SKIP.search(stem) or (TREES.search(stem) and not trees):
+            if hidden(f) or SKIP.search(stem) or (TREES.search(stem) and not trees):
                 continue
             m = read(f)
             if m is not None:

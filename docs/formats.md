@@ -100,6 +100,17 @@ shaders (`Subsurface`, `Grass`, `CrossImpostor`, `TerrainNew`, ...) use
 sides. `editor/textures/default_material/...` and `albedo2` are stand-ins for
 "no texture".
 
+Most of a track's own materials are copies of a shared one: field 20 names the
+parent material, fields 21 (parameters) and 22 (slots) list overrides (1 the
+name, 2 1 when the copy's own value is used, 0 for the parent's). Everything
+not marked 1 comes from the parent (which may itself be a copy), so a copy whose
+slots hold only the placeholders draws its parent's textures. A material whose
+base layer still has no texture is drawn with its red layer's texture
+(`Red_BaseColorMap`, `Red_UVscale`), else its glow (`Base_EmissiveMap`), else
+the room behind a window (`InteriorMapping_Texture`). Meshes in a `physics`
+folder are the game's collision surfaces (editor default material) and are not
+drawn.
+
 ## Scenes (`.scene`)
 
 A track is laid out by scenes, one Protocol Buffers message each: a list of

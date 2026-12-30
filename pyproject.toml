@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heat3d-ext-acevo"
-version = "0.3.0"
+version = "0.4.0"
 description = "Assetto Corsa EVO tracks and cars from your own install, for the 3DHeat viewer: track layouts as courses, a car file with every car's shape, and the catalogue"
 readme = "README.md"
 license = { file = "LICENSE" }

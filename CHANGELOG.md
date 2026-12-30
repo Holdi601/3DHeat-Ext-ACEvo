@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+- Track materials that copy a shared material (field 20, overrides in 21/22) now take the parent's textures
+  and values: the test level's road, lines and most props were drawn in plain colour. Materials with only a layer, glow
+  or window texture are drawn with it. The game's collision meshes (`static_mesh/physics/...`) are no longer
+  drawn over the road (the test level: 0.5M untextured triangles gone). Textured share of all course triangles 67 % -> 97 %.
+- The app treats courses made before 0.4.0 as outdated.
 
 - An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a

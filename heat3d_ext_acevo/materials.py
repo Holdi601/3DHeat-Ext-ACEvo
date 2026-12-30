@@ -10,7 +10,16 @@ A material is one protobuf message, read without a schema:
     Value      1 a float, or 2 { 1 u  2 v } a pair, or 4 { 1 r  2 g  3 b  4 a } a colour
 
 A material keeps every parameter and slot it was ever given; the switches
-say which are used. The layered shaders (`Uber*`, `DynamicTrack*`, `Fence`,
+say which are used. A track's own material is often a copy of a shared one
+that changes only a few values:
+
+    Material   20 the parent material's path
+               21 Override, repeated: 1 parameter name   2 1 when this file's value is used, 0 for the parent's
+               22 Override, repeated: 1 slot name        2 the same for a slot
+
+Everything not marked 1 comes from the parent (itself perhaps a copy), so a
+copy whose slots all hold the editor's placeholders still draws the parent's
+textures. The layered shaders (`Uber*`, `DynamicTrack*`, `Fence`,
 ...) draw their base layer from the `Base_` slots (`Base_BaseColorMap`,
 `Base_NormalMap`, `Base_RoughnessMap`, `Base_MetalnessMap`,
 `Base_AmbientOcclusionMap`, `Base_OpacityMap`) when `Base_Has...Map` is on;
@@ -132,6 +141,40 @@ def parse(raw: bytes) -> tuple[str, dict[str, object], dict[str, str]]:
     return m.str(1), params, slots
 
 
+@dataclass
+class Inherit:
+    """A material's parent and which of its own values it keeps (`parse_inherit`)."""
+
+    parent: str = ""
+    params: dict[str, bool] = field(default_factory=dict)  # name -> this file's value is used
+    slots: dict[str, bool] = field(default_factory=dict)
+
+
+def parse_inherit(raw: bytes) -> Inherit:
+    """Field 20 (the parent) and the override switches of fields 21 (parameters) and 22 (slots)."""
+    m = Message.parse(raw)
+    out = Inherit(m.str(20).replace("\\", "/"))
+    for num, into in ((21, out.params), (22, out.slots)):
+        for o in m.msgs(num):
+            name = o.str(1)
+            if name:
+                into[name] = o.int(2) == 1
+    return out
+
+
+def merge(parent: tuple[dict, dict], own: tuple[dict, dict], inherit: Inherit) -> tuple[dict, dict]:
+    """A copy's parameters and slots over its parent's: its own value where it is marked as used (or the parent
+    has none), the parent's everywhere else."""
+    out = []
+    for theirs, mine, keep in ((parent[0], own[0], inherit.params), (parent[1], own[1], inherit.slots)):
+        got = dict(theirs)
+        for name, v in mine.items():
+            if keep.get(name, False) or name not in theirs:
+                got[name] = v
+        out.append(got)
+    return out[0], out[1]
+
+
 def linear_to_srgb(c):
     c = np.clip(np.asarray(c, dtype=np.float64), 0.0, 1.0)
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
@@ -176,10 +219,34 @@ def _pair(v, default: float) -> tuple[float, float]:
     return tuple(float(x) if x != 0.0 or default == 0.0 else default for x in v[:2])  # type: ignore[return-value]
 
 
+#: Where a material whose base layer has no texture of its own shows its look instead, in this order: its first
+#: splat layer (a quarry rock, a fence's net: the base only the placeholder under it), its glow (a screen, a lit
+#: sign), the room behind a window. (slot, switch, the prefix of its UV parameters)
+STAND_INS = (("Red_BaseColorMap", "Red_HasBaseColorMap", "Red_"), ("Base_EmissiveMap", "Base_HasEmissiveMap", "Base_"),
+             ("EmissiveMap", "HasEmissiveMap", ""), ("InteriorMapping_Texture", "", ""))
+
+
+def stand_in(params: dict, slots: dict) -> tuple[str, str] | None:
+    """(texture, UV prefix) a material with no base texture is drawn with; None when it has none of STAND_INS."""
+    for name, switch, prefix in STAND_INS:
+        path = slots.get(name)
+        if not real(path):
+            continue
+        if prefix == "Red_" and params.get("Red_Enable", 1.0) == 0.0:
+            continue
+        if switch and params.get(switch, 1.0) == 0.0:
+            continue
+        return path, prefix
+    return None
+
+
 def describe(shader: str, params: dict, slots: dict, name: str = "") -> Material:
     """Everything but the colour: textures, alpha, sides, texture coordinates."""
     low = shader.lower()
     base = slot("base", shader, params, slots)
+    uv_prefix = "" if low in PLAIN else "Base_"
+    if base is None and (got := stand_in(params, slots)) is not None:
+        base, uv_prefix = got
     maps = {k: p for k in ("opacity", "normal", "roughness", "metal", "ao") if (p := slot(k, shader, params, slots))}
     blend = params.get("blendMode")
     blend = int(blend) if isinstance(blend, float) else 0
@@ -192,7 +259,7 @@ def describe(shader: str, params: dict, slots: dict, name: str = "") -> Material
         alpha = "OPAQUE"
     cut = params.get("a2cCutoff")
     cutoff = float(cut) if isinstance(cut, float) and 0.05 <= cut <= 0.95 else 0.5
-    prefix = "" if low in PLAIN else "Base_"
+    prefix = uv_prefix
     channel = params.get(prefix + "UVchannel", params.get("UVchannel"))
     uv_set = int(channel) if isinstance(channel, float) and 0 <= channel <= 3 else 0
     rough = params.get("Base_Roughness", params.get("Roughness"))
@@ -233,11 +300,26 @@ class Library:
             self._materials[key] = self._read(path)
         return self._materials[key]
 
-    def _read(self, path: str) -> Material:
+    def resolved(self, path: str, depth: int = 0) -> tuple[str, dict, dict] | None:
+        """(shader, params, slots) of a material with its parents' values filled in; None if it cannot be read."""
         try:
-            shader, params, slots = parse(self.read(path.replace("\\", "/")))
+            raw = self.read(path.replace("\\", "/"))
+            shader, params, slots = parse(raw)
+            inherit = parse_inherit(raw)
         except (KeyError, OSError, Malformed):
+            return None
+        if inherit.parent and depth < 8 and inherit.parent.lower() != path.replace("\\", "/").lower():
+            up = self.resolved(inherit.parent, depth + 1)
+            if up is not None:
+                params, slots = merge((up[1], up[2]), (params, slots), inherit)
+                shader = shader or up[0]
+        return shader, params, slots
+
+    def _read(self, path: str) -> Material:
+        got = self.resolved(path)
+        if got is None:
             return Material("", None, None)
+        shader, params, slots = got
         stem = path.replace("\\", "/").rsplit("/", 1)[-1]
         out = describe(shader, params, slots, stem)
         if out.texture is not None:
