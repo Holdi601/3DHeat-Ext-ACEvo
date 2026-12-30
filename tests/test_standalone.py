@@ -665,3 +665,36 @@ def test_plugin_manifest_names_this_tool():
         exts = {e.lstrip(".") for e in real.replays.extensions}
         pats = {p.split("*.")[-1] for r in m.get("replays", []) for p in r["patterns"]}
         assert exts <= pats, f"plugin.json lists the replay files {sorted(pats)}, the tool reads {sorted(exts)}"
+
+
+def test_a_big_sources_hash_is_kept_across_runs(tmp_path, monkeypatch):
+    """A game archive of 100 GB was hashed once for every map recorded from it (minutes each): its hash is kept by
+    path, size and time; a changed file (new time) is hashed again."""
+    import hashlib
+    import os
+
+    from heat3d_ext_acevo.app import manifest as M
+
+    big = tmp_path / "content.pkg"
+    big.write_bytes(b"x" * 64)
+    old = 1_700_000_000_000_000_000
+    os.utime(big, ns=(old, old))
+    monkeypatch.setattr(M, "HASH_CACHE_MIN", 16)
+    monkeypatch.setenv("HEAT3D_HASH_CACHE", str(tmp_path / "hashes.json"))
+    M._HASHES.clear()
+    calls = []
+    real = M._hash_file
+    monkeypatch.setattr(M, "_hash_file", lambda p: calls.append(p) or real(p))
+    want = hashlib.sha256(b"x" * 64).hexdigest()
+    assert M.sha256(big) == want and len(calls) == 1
+    M._HASHES.clear()  # a new run: from the file
+    assert M.sha256(big) == want and len(calls) == 1
+    big.write_bytes(b"y" * 64)
+    os.utime(big, ns=(old + 10**9, old + 10**9))
+    assert M.sha256(big) == hashlib.sha256(b"y" * 64).hexdigest() and len(calls) == 2
+    small = tmp_path / "small.txt"
+    small.write_bytes(b"z")
+    os.utime(small, ns=(old, old))
+    M.sha256(small)
+    M.sha256(small)
+    assert len(calls) == 3  # small files: in this run only

@@ -79,12 +79,78 @@ def older(a: str | None, b: str | None) -> bool:
     return x + (0,) * (w - len(x)) < y + (0,) * (w - len(y))
 
 
-def sha256(path: Path) -> str:
+#: Sources at least this big have their hash kept across runs (a game archive of 100 GB takes minutes to hash,
+#: once for every map recorded from it).
+HASH_CACHE_MIN = 64 << 20
+_HASHES: dict[str, str] = {}
+
+
+def hash_cache_file() -> Path:
+    """Where the hashes of big sources are kept: $HEAT3D_HASH_CACHE, else the data folder's cache."""
+    env = os.environ.get("HEAT3D_HASH_CACHE")
+    if env:
+        return Path(env)
+    base = os.environ.get("HEAT3D_DATA_DIR")
+    if base:
+        return Path(base) / "cache" / "source-hashes.json"
+    local = os.environ.get("LOCALAPPDATA")
+    root = Path(local) / "3DHeat" if local else Path.home() / ".cache" / "3DHeat"
+    return root / "cache" / "source-hashes.json"
+
+
+def _hash_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def sha256(path: Path) -> str:
+    """A file's SHA-256. A big file's is kept by path, size and modification time (in this run, and on disk for
+    the next ones) unless it was modified within RACY_NS: a file that changes gets a new time, so a new hash."""
+    path = Path(path)
+    try:
+        st = path.stat()
+    except OSError:
+        return _hash_file(path)
+    key = f"{os.path.normcase(str(path.resolve()))}|{st.st_size}|{st.st_mtime_ns}"
+    if key in _HASHES:
+        return _HASHES[key]
+    import time
+
+    settled = st.st_mtime_ns < time.time_ns() - RACY_NS
+    keep = settled and st.st_size >= HASH_CACHE_MIN
+    cache_file = hash_cache_file()
+    cached: dict = {}
+    if keep:
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cached = {}
+        got = cached.get(key)
+        if isinstance(got, str) and len(got) == 64:
+            _HASHES[key] = got
+            return got
+    digest = _hash_file(path)
+    if settled:
+        _HASHES[key] = digest
+    if keep:
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))  # another run may have added some
+        except (OSError, ValueError):
+            cached = {}
+        if not isinstance(cached, dict):
+            cached = {}
+        cached[key] = digest
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_file.with_name(f"{cache_file.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(cached, indent=0), encoding="utf-8")
+            os.replace(tmp, cache_file)
+        except OSError:
+            pass
+    return digest
 
 
 class BrokenOutput(ValueError):

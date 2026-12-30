@@ -15,6 +15,8 @@
   or window texture are drawn with it. The game's collision meshes (`static_mesh/physics/...`) are no longer
   drawn over the road (the test level: 0.5M untextured triangles gone). Textured share of all course triangles 67 % -> 97 %.
 - The app treats courses made before 0.4.0 as outdated.
+- The game's 100 GB package was hashed again for every course recorded (minutes per course): a source of 64 MB
+  or more keeps its hash by path, size and time in the data folder's cache (`HEAT3D_HASH_CACHE` to move it).
 
 - An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
