@@ -1,6 +1,7 @@
 {
   "format": "3dheat-plugin",
   "version": 1,
+  "app": "0.3.0",
   "id": "acevo",
   "name": "Assetto Corsa EVO",
   "kind": "game",
