@@ -2,11 +2,23 @@
 
 ## 0.4.1 (unreleased)
 
+**On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**
+Versions before this one close when they try to update themselves, and stay the old version.
+
+1. Close the program.
+2. Under **Assets** below, click the file that ends in `windows-x64.zip`.
+3. Unpack it into a new folder and start the program from there. Your settings stay; the old folder can go.
+
+You only do this once: from this version on, the program's own update works. Tools you installed in the 3DHeat app are
+updated by the app; there is nothing to do.
+
 - Detail steps for courses: after a course is written its structures are cut into cells, each a placed kind whose
   finest shape is the course exactly as before and whose coarser shapes (about 1/4, 1/16, 1/64 of the triangles)
   are drawn with distance (3DHeat-GameFiles 1.7.0 `lod-steps`, now a dependency). 3DHeat's Level detail has real
   steps: Full is the course as before, triangle for triangle. `--no-lod-steps` keeps one mesh. Courses written
   before keep working (not outdated); `python -m heat3d_gamefiles lod-steps <course.glb>` gives them steps.
+- A check for new maps reads a game's item lists and hashes its big archives again only when the game or the tool changed,
+  and no longer holds the PC up while it runs.
 
 ## 0.4.0
 
